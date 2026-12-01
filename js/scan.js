@@ -252,6 +252,17 @@ async function takeFile(f) {
     else if (/^image\//.test(f.type) || /\.(png|jpe?g|gif|webp|bmp)$/i.test(f.name || '')) { U.doc = null; U.src = await imageCanvas(f); }
     else throw new Error('type');
     locate();
+    // a PDF with opening tables: read the whole thing at once, every page and every variation;
+    // the board comes from the moves, so there's no diagram to check
+    if (U.moves && U.doc) {
+      const u = U, t = await pdfTables(U.doc, (k, n) => mStat(k ? `Reading page ${k} of ${n}…` : `Read all ${n} pages. Working out every variation…`));
+      if (U !== u) return;
+      if (t) {
+        Object.assign(U, { table: t, lineIdx: 0, mtext: 'table', medited: false, mkey: null, mbusy: false, direct: true,
+          b: t.end.b.slice(), turn: t.end.turn, castle: Object.assign({}, t.end.castle), unsure: new Set(), view: false, step: 'review' });
+        if (U.onFen && U.moves) { handTable(); return; } // straight into the classroom
+      }
+    }
   } catch (e) { U.msg = e.message === 'type' ? 'Choose a picture (PNG, JPG, WebP) or a PDF.' : e.message === 'pdf' ? 'Couldn\'t open the PDF reader. Check your connection and try again.' : 'Couldn\'t open that file. Try a screenshot or another file.'; U.step = 'pick'; }
   U.busy = false; render();
 }
@@ -316,7 +327,7 @@ function pageWithoutBoard() {
   if (!U.movesOnly && U.r) { const r = U.r, m = r.w * .06; cx.fillStyle = '#fff'; cx.fillRect(r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m); }
   return cv;
 }
-function resetMoves() { Object.assign(U, { table: null, lineIdx: 0, mgame: false, mtext: null, mkey: null, mpgn: '', mn: 0, medited: false, mbusy: false, mmsg: '', mok: true }); }
+function resetMoves() { Object.assign(U, { direct: false, table: null, lineIdx: 0, mgame: false, mtext: null, mkey: null, mpgn: '', mn: 0, medited: false, mbusy: false, mmsg: '', mok: true }); }
 function mStat(t) { const e = $('scMStat'); if (e) e.textContent = t; }
 async function readMoves(useOcr) {
   if (!U || U.mbusy) return;
@@ -355,6 +366,14 @@ function nearestPly(moves, end, b) {
   ps.forEach((p, i) => { if (i > 0 && p) { const d = sqDiff(p.b, b); if (d < bd) { bd = d; best = i; } } });
   return best > 0 ? { ply: best, pos: ps[best], diff: bd } : null;
 }
+// give the classroom everything read from an opening-table PDF: every line, the whole tree and the PGN
+function handTable() {
+  const L = tableLines(), cur = L[U.lineIdx] || L[0], cb = U.onFen;
+  const lines = L.map(l => ({ label: lineName(l), group: l.group || 'Lines in the table', pgn: P.toPgn(l.start, l.moves.map(x => x.san), { Event: l.label }), jump: l.branch }));
+  const pgn = P.toPgn(cur.start, cur.moves.map(x => x.san), { Event: cur.label });
+  const out = [C.fen(U.table.end), { pgn, n: cur.moves.length, jump: cur.branch, lines, pick: U.lineIdx, allPgn: U.table.pgn, fname: U.fname, tree: U.table.tree, whole: true, pages: U.table.pages }];
+  close(); cb(...out);
+}
 function tableLines() { return U.table ? U.table.lines.concat(U.table.notes) : []; }
 function computeTable() {
   const t = U.table, all = tableLines(), L = all[U.lineIdx] || all[0], end = t.end;
@@ -362,7 +381,8 @@ function computeTable() {
   if (!U.movesOnly) {
     const d = sqDiff(end.b, U.b);
     const x = t.main.moves.at(-1), lab = x.before.full + (x.before.turn === 'w' ? '.' : '...') + x.san;
-    if (d) U.msg = `The board is set from the table's main line (after ${lab})${d > 2 ? ', as the diagram itself didn\'t read cleanly' : ''}.`;
+    if (U.direct) U.msg = `Read the whole PDF at once. The board shows the position after the main line (${lab}); choose any move below or in the classroom to go to it.`;
+    else if (d) U.msg = `The board is set from the table's main line (after ${lab})${d > 2 ? ', as the diagram itself didn\'t read cleanly' : ''}.`;
     U.b = end.b.slice(); U.turn = end.turn; U.castle = Object.assign({}, end.castle); U.unsure = new Set();
   }
   U.mkey = toFen(U.b, U.turn, U.castle); U.mgame = true; U.mn = L.moves.length; U.mjump = L.branch;
@@ -432,7 +452,7 @@ function render() {
     <ol class="sc-steps">${[['pick', 'Choose a file'], ['crop', 'Check the board'], ['review', 'Fix and load']].map(([k, l], i) => `<li class="${U.step === k ? 'on' : ''}">${i + 1}. ${l}</li>`).join('')}</ol>`;
   if (U.step === 'pick') {
     box.innerHTML = head + `<label class="drop" id="scDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="scFile" hidden>
-      <span class="ic"><svg><use href="#i-deck"/></svg></span><b>${U.busy ? 'Opening…' : 'Drop a picture or PDF here'}</b>
+      <span class="ic"><svg><use href="#i-deck"/></svg></span><b id="scMStat" aria-live="polite">${U.busy ? 'Opening…' : 'Drop a picture or PDF here'}</b>
       <span class="muted">or <u>choose a file</u> · you can also paste a screenshot (Ctrl+V)</span></label>
       ${U.msg ? `<p class="note bad">${esc(U.msg)}</p>` : ''}
       <ul class="ticks small"><li>Works best with a screenshot or a book diagram where the whole board is visible</li><li>For PDFs, pick the page with the diagram in the next step</li><li>You'll check every square before anything is loaded</li></ul>`;
@@ -485,10 +505,7 @@ function render() {
       let mv = null;
       if (pgn) { // the box may have been edited: work out again where the diagram falls in the game
         const r = P.play(pgn);
-        if (U.table && !U.medited && r.moves.length) { // a table: hand over every line so the coach can switch
-          const lines = tableLines().map(l => ({ label: lineName(l), group: l.group || 'Lines in the table', pgn: P.toPgn(l.start, l.moves.map(x => x.san), { Event: l.label }), jump: l.branch }));
-          const out = [C.fen(U.table.end), { pgn, n: r.moves.length, jump: U.mjump, lines, pick: U.lineIdx, allPgn: U.table.pgn, fname: U.fname, tree: U.table.tree }]; close(); cb(...out); return;
-        }
+        if (U.table && !U.medited && r.moves.length) { handTable(); return; } // a table: hand over every line so the coach can switch
         if (r.moves.length) { const last = r.moves.at(-1), at = U.movesOnly || bad ? null : nearestPly(r.moves, r.end || C.make(last.before, last.m), U.b); mv = { pgn, n: r.moves.length, jump: at && at.diff === 0 ? at.ply : null, fromDiagram: !U.movesOnly && !bad && sqDiff(C.parse(r.start).b, U.b) === 0, stop: r.error ? r.error.token : null }; }
       }
       close(); cb(f, mv);
