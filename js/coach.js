@@ -488,7 +488,50 @@ function goPly(i) {
   cSync(); cEngine();
 }
 const moveLabel = k => { const x = CL.line[k]; return x.pos.full + (x.pos.turn === 'w' ? '. ' : '... ') + x.san; };
+/* ---------- the variation tree: every line from an imported PDF or PGN, shown like a book ---------- */
+const NAGW = g => g ? `<span class="vn">${esc(g)}</span>` : '';
+function treeHtml(root) {
+  const num = (p, force) => p.turn === 'w' ? `<span class="vno">${p.full}.</span>` : force ? `<span class="vno">${p.full}…</span>` : '';
+  const mv = (n, force, main) => (n.pre ? `<span class="vc">${esc(n.pre)}</span> ` : '') + num(n.before, force || !!n.pre) +
+    `<button class="vm${main ? ' main' : ''}" data-n="${n.id}">${esc(n.san)}${NAGW(n.nag)}</button>` + (n.comment ? ` <span class="vc">${esc(n.comment)}</span>` : '') + ' ';
+  const go = (n, force, depth) => {
+    let h = '';
+    while (n.kids.length) {
+      const [m, ...alts] = n.kids;
+      h += mv(m, force, depth === 0);
+      alts.forEach(a => { h += `<span class="vv d${Math.min(depth + 1, 3)}">(${mv(a, true, false)}${go(a, !!a.comment, depth + 1).trim()})</span> `; });
+      force = alts.length > 0 || !!m.comment; n = m;
+    }
+    return h;
+  };
+  return `<div class="vtree">${go(root, true, 0)}</div>`;
+}
+function treeMap(root) { const m = {}; const walk = n => n.kids.forEach(k => { m[k.id] = k; walk(k); }); walk(root); return m; }
+// the tree node for the move now on the board, if the moves played so far are in the tree
+function treeNodeAt(k) { let n = CL.tree; for (let i = 0; i < k && n; i++) n = n.kids.find(c => c.san === CL.line[i].san); return k && n !== CL.tree ? n : null; }
+function goNode(n) {
+  const path = []; for (let x = n; x; x = x.parent) path.unshift(x);
+  let tail = n; while (tail.kids.length) { tail = tail.kids[0]; path.push(tail); } // then on along its main line
+  const at = path.indexOf(n) + 1;
+  cLoad(CL.treeStart, path.map(x => ({ m: x.m, san: x.san }))); goPly(at);
+  if (n.comment) cSay(n.comment);
+}
+function setTree(root, from) { CL.tree = root; CL.treeStart = root ? root.start || C.START : null; CL.tmap = root ? treeMap(root) : null; CL.treeFrom = from || ''; }
+function cTreeView() {
+  const el = $('cMoves'); if (!el) return;
+  if (!el.querySelector('.vtree')) {
+    el.innerHTML = treeHtml(CL.tree);
+    el.onclick = e => { const b = e.target.closest('[data-n]'); if (b) goNode(CL.tmap[b.dataset.n]); };
+  }
+  const at = CL.hist.length, n = treeNodeAt(at);
+  el.querySelectorAll('.vm.on').forEach(b => b.classList.remove('on'));
+  if (n) { const b = el.querySelector(`[data-n="${n.id}"]`); if (b) { b.classList.add('on'); const t = b.offsetTop - el.clientHeight / 2; el.scrollTop = Math.max(0, t); } }
+  const lab = $('cPly'); if (lab) lab.textContent = at ? `Viewing ${moveLabel(at - 1)}${n ? '' : ' (not in the book)'}` : 'Start position';
+  document.querySelectorAll('[data-nav]').forEach(b => { const k = b.dataset.nav; b.disabled = (k === 'first' || k === 'prev') ? at === 0 : at === CL.line.length; });
+  const cut = $('cCut'); if (cut) cut.innerHTML = '';
+}
 function cMoves() {
+  if (CL.tree) return cTreeView();
   const el = $('cMoves'); if (!el) return;
   const at = CL.hist.length; let h = '';
   CL.line.forEach((x, k) => {
@@ -562,8 +605,8 @@ function vClass() {
   body.innerHTML = `<div class="play cls">
     <div class="cl-main">
     <div class="boardbox glass">${boardHtml('cBoard', 'cMarks')}</div>
-    <div class="card glass mlist under"><div class="row" style="justify-content:space-between"><b>Moves</b><span class="muted small" id="cPly"></span></div>
-        <div class="cmoves" id="cMoves" aria-label="Move list"></div>
+    <div class="card glass mlist under"><div class="row" style="justify-content:space-between"><b>${CL.tree ? 'Moves and variations' : 'Moves'}</b><span class="muted small" id="cPly"></span></div>
+        <div class="cmoves${CL.tree ? ' tree' : ''}" id="cMoves" aria-label="${CL.tree ? 'Moves with every variation: choose a move to go to it' : 'Move list'}"></div>
         <div class="navbtns" role="group" aria-label="Step through moves"><button class="btn small alt" data-nav="first" aria-label="First position" title="First position (Home)">⏮</button><button class="btn small alt" data-nav="prev" aria-label="Previous move" title="Previous move (←)">◀</button><button class="btn small alt" data-nav="next" aria-label="Next move" title="Next move (→)">▶</button><button class="btn small alt" data-nav="last" aria-label="Last move" title="Last move (End)">⏭</button></div>
         <div id="cCut"></div>
         <div class="btns"><button class="btn small alt" id="cFlip">Flip board</button><button class="btn small alt" id="cNew">New game</button></div></div>
@@ -595,7 +638,7 @@ function vClass() {
       <div class="card glass"><h3>Load a position or game</h3>
         <label class="drop small-drop" id="cDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="cDropF" hidden><span class="ic"><svg><use href="#i-deck"/></svg></span>
           <span><b>From a picture or PDF</b><span class="muted small"> Drop a screenshot, photo or book page with a diagram, or tap to choose. MoonChess reads the position and the printed moves, and you check both.</span></span></label>
-        ${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)} (${CL.lines.length})${M.lineSelect('cLines', CL.lines, CL.lineAt)}</label>${CL.allPgn ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}` : ''}
+        ${CL.tree && !CL.lines ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)} (${CL.lines.length})${M.lineSelect('cLines', CL.lines, CL.lineAt)}</label>${CL.allPgn ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}` : ''}
         <p class="muted small">Or paste a FEN, a PGN, or moves from Lichess or Chess.com.</p>
         <textarea id="cImp" placeholder="FEN or PGN" aria-label="FEN or PGN"></textarea>
         <div class="btns"><button class="btn small" id="cLoad">Load on the board</button><button class="btn small alt" id="cToDeck">Add mistakes to Mistake Deck</button><span class="muted small" id="cImpMsg"></span></div></div>
@@ -626,7 +669,7 @@ function vClass() {
   $('cHw').onclick = () => setHomework();
   V.querySelectorAll('[data-nav]').forEach(b => b.onclick = () => { const at = CL.hist.length; goPly({ first: 0, prev: at - 1, next: at + 1, last: CL.line.length }[b.dataset.nav]); });
   $('cFlip').onclick = () => { CL.flip = !CL.flip; cSync(); };
-  $('cNew').onclick = () => cLoad(C.START);
+  $('cNew').onclick = () => { if (CL.tree) { setTree(null); CL.lines = null; CL.allPgn = null; vClass(); } cLoad(C.START); };
   $('cRec').onclick = recToggle;
   const mic = $('cMic'); mic && (mic.onclick = () => mic.setAttribute('aria-checked', mic.getAttribute('aria-checked') !== 'true'));
   const capB = $('cCapB'); capB && (capB.onclick = () => { const v = $('cCap').value.trim(); if (!v) return; recEv({ k: 'cap', x: v }); $('cCap').value = ''; cSay('Caption added: ' + v); });
@@ -634,6 +677,7 @@ function vClass() {
   const fromPic = f => M.scanOpen((fen, mv) => {
     const r = mv && P.play(mv.pgn);
     CL.lines = mv && mv.lines ? mv.lines : null; CL.lineAt = mv && mv.lines ? mv.pick : 0; CL.allPgn = mv && mv.allPgn; CL.allName = (mv && mv.fname) || 'opening-table';
+    setTree(mv && mv.tree, f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture');
     CL.linesFrom = f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture';
     if (r && r.moves.length && mv.lines) { vClass(); showLine(CL.lineAt, true); $('cBoard').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
     if (r && r.moves.length) {
@@ -655,7 +699,18 @@ function vClass() {
   const ca = $('cAll'); ca && (ca.onclick = () => M.savePgn(CL.allPgn, CL.allName + ' - all variations.pgn'));
   $('cLoad').onclick = () => {
     const v = $('cImp').value.trim(), msg = $('cImpMsg'); if (!v) return;
-    if (CL.lines && v !== CL.lines[CL.lineAt].pgn) { CL.lines = null; CL.allPgn = null; vClass(); $('cImp').value = v; }
+    if (CL.lines && v !== CL.lines[CL.lineAt].pgn) { CL.lines = null; CL.allPgn = null; setTree(null); vClass(); $('cImp').value = v; }
+    if (/\(/.test(v.replace(/\{[^}]*\}/g, '').replace(/\[\w+\s+"[^"]*"\]/g, '')) && !validFen(v)) { // a PGN with variations: show them all
+      const fenTag = /\[FEN\s+"([^"]+)"\]/.exec(v), body = v.replace(/\[\w+\s+"[^"]*"\]/g, ' ');
+      const tr = P.tree(body, fenTag ? fenTag[1] : C.START);
+      if (tr.length) {
+        const root = P.treeOf(P.paths(tr, [], [], []).map(x => x.moves)); setTree(root, 'PGN'); CL.allPgn = P.pgnTree(root, { Event: 'MoonChess' }); CL.allName = 'pasted game';
+        const ln = []; for (let n = root; n.kids.length;) { n = n.kids[0]; ln.push({ m: n.m, san: n.san }); }
+        vClass(); $('cImp').value = v; cLoad(CL.treeStart, ln); goPly(0);
+        $('cImpMsg').textContent = `Loaded ${root.size} moves with all their variations.`; return;
+      }
+    }
+    if (CL.tree && !CL.lines) { setTree(null); vClass(); $('cImp').value = v; }
     if (validFen(v)) { cLoad(v); msg.textContent = 'Position loaded.'; return; }
     const r = P.play(v);
     if (r.error && !r.moves.length) { msg.textContent = 'That isn\'t a FEN or a move list I can read.'; return; }

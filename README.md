@@ -73,7 +73,11 @@ ChessBase opening-table printouts (a main line, a grid of numbered lines with ".
 and footnotes on the following pages) are read as a table: every line and every footnote becomes its own
 line, the board is set from the main line, and the coach can switch lines in the classroom. The
 variations inside the notes (in [ ] and ( ), and alternatives after ";") are read too, nested as deep as
-they go, and the whole printout can be downloaded as one PGN with every variation.
+they go, with the commentary and marks (!?, ±, N). Every page of the PDF is read, and parts of a note that
+go back to an earlier point (after a reference game, say) are placed where their moves fit. The classroom
+then shows the whole tree in the move list, like a book: click any move to go there, ▶ plays on along
+that branch. The whole printout can also be downloaded as one PGN, and a pasted PGN with variations is
+shown the same way.
 When the moves lead from the start of the game to the diagram, they also correct any diagram squares
 the picture reader got wrong. Printed letter notation (Nf3) works; figurine fonts in photos and
 handwritten scoresheets do not yet.
