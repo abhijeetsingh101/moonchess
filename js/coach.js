@@ -508,6 +508,15 @@ addEventListener('keydown', e => {
   const at = CL.hist.length, to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: CL.line.length, ArrowUp: 0, ArrowDown: CL.line.length }[e.key];
   if (to == null) return; e.preventDefault(); goPly(to);
 });
+// one line of an opening table read from a PDF: load it and show it where it leaves the main line
+function showLine(i, first) {
+  const l = CL.lines && CL.lines[i]; if (!l) return;
+  const r = P.play(l.pgn); CL.lineAt = i;
+  cLoad(r.start, r.moves); if (l.jump) goPly(l.jump);
+  $('cImp').value = l.pgn; $('cImpMsg').textContent = `${r.moves.length} moves loaded.`;
+  const at = l.jump ? CL.line[l.jump - 1] : null;
+  cSay(`${first ? `Opening table loaded from your ${CL.linesFrom}: ${(k => k + (k === 1 ? ' line' : ' lines'))(CL.lines.filter(x => /^Line/.test(x.label)).length)} and ${(k => k + (k === 1 ? ' note' : ' notes'))(CL.lines.filter(x => /^Note/.test(x.label)).length)}. ` : ''}${l.label.split(':')[0]}, shown ${at ? 'after ' + moveLabel(l.jump - 1) : 'at the start'}. Use ▶ to play through it${first ? ', and pick another line under "Load a position or game"' : ''}.`);
+}
 function cLoad(fen, hist) {
   CL.pos = C.parse(fen); CL.hist = []; CL.pending = null; CL.poll = null; cM.cands = []; CL.stage = 'mark';
   CL.start = CL.pos;
@@ -585,6 +594,7 @@ function vClass() {
       <div class="card glass"><h3>Load a position or game</h3>
         <label class="drop small-drop" id="cDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="cDropF" hidden><span class="ic"><svg><use href="#i-deck"/></svg></span>
           <span><b>From a picture or PDF</b><span class="muted small"> Drop a screenshot, photo or book page with a diagram, or tap to choose. MoonChess reads the position and the printed moves, and you check both.</span></span></label>
+        ${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)}<select id="cLines">${CL.lines.map((l, i) => `<option value="${i}" ${i === CL.lineAt ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></label>` : ''}
         <p class="muted small">Or paste a FEN, a PGN, or moves from Lichess or Chess.com.</p>
         <textarea id="cImp" placeholder="FEN or PGN" aria-label="FEN or PGN"></textarea>
         <div class="btns"><button class="btn small" id="cLoad">Load on the board</button><button class="btn small alt" id="cToDeck">Add mistakes to Mistake Deck</button><span class="muted small" id="cImpMsg"></span></div></div>
@@ -622,6 +632,9 @@ function vClass() {
   const chB = $('cChapB'); chB && (chB.onclick = () => { const v = $('cChap').value.trim() || 'Chapter'; recEv({ k: 'ch', x: v }); $('cChap').value = ''; cSay('Chapter bookmark added: ' + v); });
   const fromPic = f => M.scanOpen((fen, mv) => {
     const r = mv && P.play(mv.pgn);
+    CL.lines = mv && mv.lines ? mv.lines : null; CL.lineAt = mv && mv.lines ? mv.pick : 0;
+    CL.linesFrom = f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture';
+    if (r && r.moves.length && mv.lines) { vClass(); showLine(CL.lineAt, true); $('cBoard').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
     if (r && r.moves.length) {
       cLoad(r.start, r.moves); $('cImp').value = mv.pgn;
       if (mv.jump) goPly(mv.jump); else if (mv.fromDiagram) goPly(0);
@@ -637,8 +650,10 @@ function vClass() {
   dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
   dz.ondragleave = () => dz.classList.remove('over');
   dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) fromPic(f); };
+  const cl = $('cLines'); cl && (cl.onchange = () => showLine(+cl.value));
   $('cLoad').onclick = () => {
     const v = $('cImp').value.trim(), msg = $('cImpMsg'); if (!v) return;
+    if (CL.lines && v !== CL.lines[CL.lineAt].pgn) { CL.lines = null; const c = $('cLines'); c && c.closest('label').remove(); }
     if (validFen(v)) { cLoad(v); msg.textContent = 'Position loaded.'; return; }
     const r = P.play(v);
     if (r.error && !r.moves.length) { msg.textContent = 'That isn\'t a FEN or a move list I can read.'; return; }
