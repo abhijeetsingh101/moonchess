@@ -4,7 +4,7 @@
       with outlines drawn from reference pieces.
    3. Show the result on an editable board so every square can be checked before it is used. */
 {
-const M = window.MC, C = M.C, esc = M.esc;
+const M = window.MC, C = M.C, esc = M.esc, P = window.PGN;
 const $ = id => document.getElementById(id);
 const TYPES = 'KQRBNP';
 const NAME = { K: 'king', Q: 'queen', R: 'rook', B: 'bishop', N: 'knight', P: 'pawn' };
@@ -231,7 +231,8 @@ function problems(b, turn) {
 /* ---------------- the window ---------------- */
 let U = null;
 function open(onFen, opts, file) {
-  U = { onFen, step: 'pick', src: null, doc: null, page: 1, pages: 1, r: null, found: false, b: null, unsure: new Set(), turn: 'w', castle: {}, tool: 'wK', view: false, msg: '', busy: false, title: (opts && opts.title) || 'Position from a picture or PDF', cta: (opts && opts.cta) || 'Load on the board' };
+  U = { onFen, step: 'pick', src: null, doc: null, page: 1, pages: 1, r: null, found: false, b: null, unsure: new Set(), turn: 'w', castle: {}, tool: 'wK', view: false, msg: '', busy: false, title: (opts && opts.title) || 'Position from a picture or PDF', cta: (opts && opts.cta) || 'Load on the board',
+    moves: !!(opts && opts.moves), movesOnly: false, mtext: null, mkey: null, mpgn: '', mn: 0, medited: false, mbusy: false, mmsg: '', mok: true };
   const m = $('modal');
   m.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(U.title)}"><div class="box glass wide" id="scBox"></div></div>`;
   m.querySelector('.modal').addEventListener('click', e => { if (e.target.classList.contains('modal')) close(); });
@@ -253,7 +254,7 @@ async function takeFile(f) {
   } catch (e) { U.msg = e.message === 'type' ? 'Choose a picture (PNG, JPG, WebP) or a PDF.' : e.message === 'pdf' ? 'Couldn\'t open the PDF reader. Check your connection and try again.' : 'Couldn\'t open that file. Try a screenshot or another file.'; U.step = 'pick'; }
   U.busy = false; render();
 }
-function locate() { const f = findBoard(U.src); U.r = f.r; U.found = f.ok; U.step = 'crop'; }
+function locate() { const f = findBoard(U.src); U.r = f.r; U.found = f.ok; U.step = 'crop'; U.movesOnly = false; resetMoves(); }
 async function goPage(n) { if (!U.doc || n < 1 || n > U.pages) return; U.busy = true; render(); U.page = n; U.src = await pdfPage(U.doc, n); locate(); U.busy = false; render(); }
 async function read() {
   U.busy = true; render();
@@ -261,7 +262,103 @@ async function read() {
   Object.assign(U, { b: res.b, unsure: res.unsure, view: res.flipped, turn: 'w', castle: guessCastle(res.b), step: 'review', busy: false });
   U.msg = res.flipped ? 'This diagram looks like it\'s drawn from Black\'s side, so it has been turned around.' : '';
   render();
+  if (U.moves && U.doc && U.mtext == null) readMoves(false); // a PDF's text is quick to read, so do it straight away
 }
+/* ---------------- reading the moves printed on the page ----------------
+   PDFs with real text: the text layer, which is exact. Photos and scanned PDFs: Tesseract OCR,
+   which runs in this browser (the reader is downloaded once; the picture never leaves the device). */
+const OCR_JS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+let ocrW = null, ocrLog = null;
+function loadOcr() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = OCR_JS; s.onload = () => res(window.Tesseract); s.onerror = () => rej(new Error('ocr')); document.head.appendChild(s); });
+}
+async function ocrText(cv) {
+  const T = await loadOcr();
+  if (!ocrW) ocrW = T.createWorker('eng', 1, { logger: m => ocrLog && ocrLog(m) }).catch(e => { ocrW = null; throw e; });
+  const w = await ocrW, r = await w.recognize(cv);
+  return r.data.text || '';
+}
+async function pdfText(doc, n) {
+  const tc = await (await doc.getPage(n)).getTextContent();
+  return tc.items.map(i => (i.str || '') + (i.hasEOL ? '\n' : ' ')).join('');
+}
+// the page without the diagram, so its squares and coordinates aren't read as text
+function pageWithoutBoard() {
+  const cv = document.createElement('canvas'); cv.width = U.src.width; cv.height = U.src.height;
+  const cx = cv.getContext('2d'); cx.drawImage(U.src, 0, 0);
+  if (!U.movesOnly && U.r) { const r = U.r, m = r.w * .06; cx.fillStyle = '#fff'; cx.fillRect(r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m); }
+  return cv;
+}
+function resetMoves() { Object.assign(U, { mtext: null, mkey: null, mpgn: '', mn: 0, medited: false, mbusy: false, mmsg: '', mok: true }); }
+function mStat(t) { const e = $('scMStat'); if (e) e.textContent = t; }
+async function readMoves(useOcr) {
+  if (!U || U.mbusy) return;
+  U.mbusy = true; U.mmsg = ''; render();
+  const u = U;
+  try {
+    let text = '';
+    if (U.doc && !useOcr) text = await pdfText(U.doc, U.page);
+    if (text.replace(/\s/g, '').length < 12) { // a photo, or a scanned PDF with no text layer
+      if (!useOcr && !U.doc) useOcr = true;
+      if (!useOcr) { if (U !== u) return; U.mbusy = false; U.mtext = ''; U.mmsg = 'This PDF page is a scan, so its text has to be read from the picture.'; U.mok = false; render(); return; }
+      ocrLog = m => { if (U !== u) return; mStat(m.status === 'recognizing text' ? `Reading the text… ${Math.round(m.progress * 100)}%` : /load|initializ/.test(m.status) ? 'Getting the text reader ready (downloads once, about 5 MB)…' : 'Reading the text…'); };
+      text = await ocrText(pageWithoutBoard());
+      if (!text.trim()) text = ' '; // nothing printed: say so rather than show an empty box
+    }
+    if (U !== u) return;
+    U.mtext = text; U.medited = false; U.mkey = null; U.mbusy = false;
+  } catch (e) {
+    if (U !== u) return;
+    U.mbusy = false; U.mok = false;
+    U.mmsg = e.message === 'ocr' ? 'Couldn\'t download the text reader. Check your connection and try again.' : 'Couldn\'t read the text on this page.';
+  }
+  ocrLog = null; render();
+}
+// match the text against the diagram: moves that continue from it, or a game from the start that reaches it
+const sqDiff = (a, b) => a.reduce((n, x, i) => n + (x !== b[i] ? 1 : 0), 0);
+// the ply of a game whose position is the diagram, allowing a few squares the picture reader got wrong
+function nearestPly(moves, end, b) {
+  const ps = moves.map(x => x.before).concat([end]); let best = -1, bd = 5;
+  ps.forEach((p, i) => { if (i > 0 && p) { const d = sqDiff(p.b, b); if (d < bd) { bd = d; best = i; } } });
+  return best > 0 ? { ply: best, pos: ps[best], diff: bd } : null;
+}
+function computeMoves() {
+  const tries = [];
+  if (!U.movesOnly) [U.turn, U.turn === 'w' ? 'b' : 'w'].forEach(t => { if (!problems(U.b, t).length) tries.push({ kind: 'dia', turn: t, r: P.extract(U.mtext, toFen(U.b, t, U.castle)) }); });
+  const g = { kind: 'game', r: P.extract(U.mtext) };
+  if (!U.movesOnly && g.r.moves.length >= 4) g.at = nearestPly(g.r.moves, g.r.end, U.b);
+  tries.push(g);
+  const best = g.at ? g : tries.reduce((a, b) => (P.quality(b.r) > P.quality(a.r) ? b : a));
+  const r = best.r, n = r.moves.length;
+  if (best.kind === 'dia' && best.turn !== U.turn) U.turn = best.turn;
+  U.mjump = g.at && best === g ? g.at.ply : null;
+  if (U.mjump && g.at.diff) { // the moves are legal from the first one, so they say what the diagram really is
+    const p = g.at.pos; U.b = p.b.slice(); U.turn = p.turn; U.castle = Object.assign({}, p.castle); U.unsure = new Set();
+    U.msg = `The moves show ${g.at.diff} square${g.at.diff > 1 ? 's' : ''} of the diagram ${g.at.diff > 1 ? 'were' : 'was'} misread, so the board has been corrected from them.`;
+  }
+  U.mkey = toFen(U.b, U.turn, U.castle); U.mn = n;
+  U.mpgn = n ? P.toPgn(r.start, r.moves.map(x => x.san), { Event: 'From a ' + (U.doc ? 'PDF' : 'picture') }) : '';
+  const p0 = C.parse(r.start), label = x => x.before.full + (x.before.turn === 'w' ? '.' : '...') + x.san;
+  const guessed = r.moves.filter(x => x.guess), plural = (k, w) => k + ' ' + w + (k === 1 ? '' : 's');
+  U.mok = n > 0;
+  U.mmsg = !n ? 'No moves found on this page. You can type or paste them below.'
+    : (best.kind === 'game' ? (U.mjump ? `Read ${plural(n, 'move')}: the game from the start, which reaches your diagram after ${label(r.moves[U.mjump - 1])}.` : `Read ${plural(n, 'move')} from the start of the game.`)
+      : `Read ${plural(n, 'move')} that continue from the diagram (${p0.turn === 'w' ? 'White' : 'Black'} to move${best.turn !== tries[0].turn ? ', going by the move numbers' : ''}).`)
+    + (guessed.length ? ` ${guessed.length === 1 ? 'One move was' : guessed.length + ' moves were'} smudged and worked out from the moves around ${guessed.length === 1 ? 'it' : 'them'}: ${guessed.map(label).join(', ')}. Check against the page.` : '')
+    + (r.stop ? ` Stopped at "${r.stop}", which isn't a legal move there: fix it below if the game goes on.` : '');
+}
+function movesCard() {
+  if (!U.moves) return '';
+  const read = U.mtext != null;
+  return `<div class="card sc-moves"><div class="row" style="justify-content:space-between"><b>Moves from the page</b>${read && !U.mbusy ? `<button class="btn small alt" id="scMRe">${U.doc && !U.mok ? 'Read from the picture' : 'Read again'}</button>` : ''}</div>
+    ${U.mbusy ? `<p class="muted small" id="scMStat" aria-live="polite">${U.doc ? 'Reading the page…' : 'Reading the text…'}</p>`
+      : !read ? `<p class="muted small" style="margin:4px 0">Printed moves next to the diagram can come too: the game that led to it, or the moves that follow.</p><div class="btns"><button class="btn small" id="scMRead">Read moves from the ${U.doc ? 'page' : 'picture'}</button></div>${U.doc ? '' : '<p class="muted small" style="margin:4px 0 0">The text reader runs in your browser. It downloads once (about 5 MB); your picture isn\'t uploaded. Works with printed letters (Nf3), not handwriting.</p>'}`
+      : `${U.mmsg ? `<p class="note ${U.mok ? 'good' : 'bad'} small">${esc(U.mmsg)}</p>` : ''}
+        <label class="small">PGN (check it against the page; you can edit it)<textarea id="scMoves" spellcheck="false" rows="5" aria-label="Moves read from the page">${esc(U.mpgn)}</textarea></label>`}
+  </div>`;
+}
+
 function render() {
   const box = $('scBox'); if (!box || !U) return;
   const head = `<div class="row sc-head"><h3>${esc(U.title)}</h3><button class="btn small alt" id="scX" aria-label="Close">✕</button></div>
@@ -281,13 +378,15 @@ function render() {
     box.innerHTML = head + `<p class="muted" style="margin:0">${U.found ? 'Found the board. Check that the grid lines up with the squares, and drag the box or its corners if not.' : 'Drag the box over the board so its 8×8 grid lines up with the squares. Use the corners to resize.'}</p>
       ${U.doc ? `<div class="row"><button class="btn small alt" id="scPrev" ${U.page <= 1 ? 'disabled' : ''}>← Page</button><span class="muted">Page ${U.page} of ${U.pages}</span><button class="btn small alt" id="scNext" ${U.page >= U.pages ? 'disabled' : ''}>Page →</button></div>` : ''}
       <div class="cropwrap" id="scScroll"><div class="cropin" id="scWrap"><div class="crop" id="scCrop"><i class="h tl"></i><i class="h tr"></i><i class="h bl"></i><i class="h br"></i></div></div></div>
-      <div class="btns"><button class="btn" id="scRead" ${U.busy ? 'disabled' : ''}>${U.busy ? 'Reading…' : 'Read the position →'}</button><button class="btn alt" id="scBack">Choose another file</button></div>`;
+      <div class="btns"><button class="btn" id="scRead" ${U.busy ? 'disabled' : ''}>${U.busy ? 'Reading…' : 'Read the position →'}</button><button class="btn alt" id="scBack">Choose another file</button>${U.moves ? '<button class="btn alt" id="scOnly">No diagram: just read the moves</button>' : ''}</div>`;
     const wrap = $('scWrap'); U.src.className = 'srcimg'; wrap.prepend(U.src);
     placeCrop(); wireCrop();
     requestAnimationFrame(() => { const sc = $('scScroll'), c = $('scCrop'); if (sc && c) sc.scrollTop = Math.max(0, c.offsetTop - 24); });
     $('scRead').onclick = read; $('scBack').onclick = () => { U.step = 'pick'; render(); };
+    const only = $('scOnly'); only && (only.onclick = () => { Object.assign(U, { b: C.parse(C.START).b, unsure: new Set(), view: false, turn: 'w', castle: guessCastle(C.parse(C.START).b), step: 'review', movesOnly: true, msg: 'No diagram: the moves start from the usual starting position.' }); resetMoves(); render(); readMoves(false); });
     const pv = $('scPrev'), nx = $('scNext'); pv && (pv.onclick = () => goPage(U.page - 1)); nx && (nx.onclick = () => goPage(U.page + 1));
   } else {
+    if (U.moves && U.mtext && !U.medited && U.mkey !== toFen(U.b, U.turn, U.castle)) computeMoves();
     const probs = problems(U.b, U.turn), fen = toFen(U.b, U.turn, U.castle);
     box.innerHTML = head + `<div class="sc-review">
       <div><div class="boardbox"><div class="board" id="scBoard" aria-label="Position to check"></div></div>
@@ -300,6 +399,7 @@ function render() {
         <div class="btns"><button class="btn small alt" id="scFlip">Turn board around</button><button class="btn small alt" id="scClear">Clear</button><button class="btn small alt" id="scStart">Starting position</button></div>
         <label>Position code (FEN)<input id="scFen" value="${esc(fen)}" spellcheck="false"></label>
         ${probs.length ? `<p class="note bad">${probs.map(esc).join(' ')}</p>` : '<p class="note good">Looks like a legal position.</p>'}
+        ${movesCard()}
         <div class="btns"><button class="btn" id="scGo" ${probs.length ? 'disabled' : ''}>${esc(U.cta)}</button><button class="btn alt" id="scRe">Back to the picture</button></div>
       </div></div>`;
     drawReview();
@@ -311,7 +411,19 @@ function render() {
     $('scStart').onclick = () => { U.b = C.parse(C.START).b; U.unsure.clear(); U.castle = guessCastle(U.b); U.turn = 'w'; render(); };
     $('scFen').onchange = e => { try { const p = C.parse(e.target.value); if (p.b.length === 64) { U.b = p.b; U.turn = p.turn; U.castle = p.castle; U.unsure.clear(); } } catch (er) { } render(); };
     $('scRe').onclick = () => { U.step = 'crop'; render(); };
-    $('scGo').onclick = () => { const f = toFen(U.b, U.turn, U.castle), cb = U.onFen; close(); cb(f); };
+    $('scGo').onclick = () => {
+      const f = toFen(U.b, U.turn, U.castle), cb = U.onFen, pgn = U.moves && U.mpgn.trim();
+      let mv = null;
+      if (pgn) { // the box may have been edited: work out again where the diagram falls in the game
+        const r = P.play(pgn);
+        if (r.moves.length) { const last = r.moves.at(-1), at = U.movesOnly ? null : nearestPly(r.moves, r.end || C.make(last.before, last.m), U.b); mv = { pgn, n: r.moves.length, jump: at && at.diff === 0 ? at.ply : null, fromDiagram: !U.movesOnly && sqDiff(C.parse(r.start).b, U.b) === 0, stop: r.error ? r.error.token : null }; }
+      }
+      close(); cb(f, mv);
+    };
+    const mr = $('scMRead'), mre = $('scMRe'), mt = $('scMoves');
+    mr && (mr.onclick = () => readMoves(false));
+    mre && (mre.onclick = () => readMoves(!!U.doc && !U.mok));
+    mt && (mt.oninput = () => { U.mpgn = mt.value; U.medited = true; });
   }
   $('scX').onclick = close;
 }

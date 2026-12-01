@@ -584,7 +584,7 @@ function vClass() {
     <div class="cgrid">
       <div class="card glass"><h3>Load a position or game</h3>
         <label class="drop small-drop" id="cDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="cDropF" hidden><span class="ic"><svg><use href="#i-deck"/></svg></span>
-          <span><b>From a picture or PDF</b><span class="muted small"> Drop a screenshot, photo or book page with a diagram, or tap to choose. MoonChess reads the position and you check it.</span></span></label>
+          <span><b>From a picture or PDF</b><span class="muted small"> Drop a screenshot, photo or book page with a diagram, or tap to choose. MoonChess reads the position and the printed moves, and you check both.</span></span></label>
         <p class="muted small">Or paste a FEN, a PGN, or moves from Lichess or Chess.com.</p>
         <textarea id="cImp" placeholder="FEN or PGN" aria-label="FEN or PGN"></textarea>
         <div class="btns"><button class="btn small" id="cLoad">Load on the board</button><button class="btn small alt" id="cToDeck">Add mistakes to Mistake Deck</button><span class="muted small" id="cImpMsg"></span></div></div>
@@ -620,7 +620,17 @@ function vClass() {
   const mic = $('cMic'); mic && (mic.onclick = () => mic.setAttribute('aria-checked', mic.getAttribute('aria-checked') !== 'true'));
   const capB = $('cCapB'); capB && (capB.onclick = () => { const v = $('cCap').value.trim(); if (!v) return; recEv({ k: 'cap', x: v }); $('cCap').value = ''; cSay('Caption added: ' + v); });
   const chB = $('cChapB'); chB && (chB.onclick = () => { const v = $('cChap').value.trim() || 'Chapter'; recEv({ k: 'ch', x: v }); $('cChap').value = ''; cSay('Chapter bookmark added: ' + v); });
-  const fromPic = f => M.scanOpen(fen => { cLoad(fen); $('cImp').value = fen; cSay('Position loaded from your picture. It\'s ' + (CL.pos.turn === 'w' ? 'White' : 'Black') + ' to move.'); $('cBoard').scrollIntoView({ behavior: 'smooth', block: 'center' }); }, null, f);
+  const fromPic = f => M.scanOpen((fen, mv) => {
+    const r = mv && P.play(mv.pgn);
+    if (r && r.moves.length) {
+      cLoad(r.start, r.moves); $('cImp').value = mv.pgn;
+      if (mv.jump) goPly(mv.jump); else if (mv.fromDiagram) goPly(0);
+      const src = f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture', n = r.moves.length + (r.moves.length === 1 ? ' move' : ' moves');
+      $('cImpMsg').textContent = `Loaded ${n} from your ${src}.` + (r.error ? ` Stopped at "${r.error.token}".` : '');
+      cSay(mv.jump ? `Position and ${n} loaded from your ${src}, shown at the diagram (after ${moveLabel(mv.jump - 1)}). Use ▶ to play on.` : mv.fromDiagram ? `Position and the ${n} that follow it loaded from your ${src}. Use ▶ to play through them.` : `${n[0].toUpperCase() + n.slice(1)} loaded from your ${src}. Step through them with the arrows under the move list.`);
+    } else { cLoad(fen); $('cImp').value = fen; cSay('Position loaded from your picture. It\'s ' + (CL.pos.turn === 'w' ? 'White' : 'Black') + ' to move.'); }
+    $('cBoard').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, { moves: true }, f);
   const dz = $('cDrop'), dzf = $('cDropF');
   dzf.onchange = () => { if (dzf.files[0]) fromPic(dzf.files[0]); dzf.value = ''; };
   dz.onclick = e => { if (e.target !== dzf) { e.preventDefault(); fromPic(null); } };
