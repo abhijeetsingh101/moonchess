@@ -559,7 +559,7 @@ function showLine(i, first) {
   $('cImp').value = l.pgn; $('cImpMsg').textContent = `${r.moves.length} moves loaded.`;
   const at = l.jump ? CL.line[l.jump - 1] : null;
   const nLines = CL.lines.filter(x => x.group === 'Lines in the table').length, nNotes = new Set(CL.lines.map(x => x.group).filter(g => g !== 'Lines in the table')).size;
-  cSay(`${first ? `Opening table loaded from your ${CL.linesFrom}: ${nLines} table lines and ${nNotes} notes, ${CL.lines.length} lines in all with every variation. ` : ''}${l.label.replace(/ \(\d+ moves\)$/, '').split(': ')[0]}, shown ${at ? 'after ' + moveLabel(l.jump - 1) : 'at the start'}. Use ▶ to play through it${first ? '. Pick another line, or download them all as one PGN, under "Load a position or game"' : ''}.`);
+  cSay(`${first ? `Read your whole ${CL.linesFrom}${CL.pages ? ` (${CL.pages} pages)` : ''} at once: ${nLines} table lines, ${nNotes} notes and every variation in them, ${CL.tree ? CL.tree.size + ' moves' : CL.lines.length + ' lines'} in all. Choose any move in the list to go to it. ` : ''}${l.label.replace(/ \(\d+ moves\)$/, '').split(': ')[0]}, shown ${at ? 'after ' + moveLabel(l.jump - 1) : 'at the start'}. Use ▶ to play through it${first ? '. Pick another line, or download them all as one PGN, under "Load a position or game"' : ''}.`);
 }
 function cLoad(fen, hist) {
   CL.pos = C.parse(fen); CL.hist = []; CL.pending = null; CL.poll = null; cM.cands = []; CL.stage = 'mark';
@@ -676,7 +676,7 @@ function vClass() {
   const chB = $('cChapB'); chB && (chB.onclick = () => { const v = $('cChap').value.trim() || 'Chapter'; recEv({ k: 'ch', x: v }); $('cChap').value = ''; cSay('Chapter bookmark added: ' + v); });
   const fromPic = f => M.scanOpen((fen, mv) => {
     const r = mv && P.play(mv.pgn);
-    CL.lines = mv && mv.lines ? mv.lines : null; CL.lineAt = mv && mv.lines ? mv.pick : 0; CL.allPgn = mv && mv.allPgn; CL.allName = (mv && mv.fname) || 'opening-table';
+    CL.pages = mv && mv.pages; CL.lines = mv && mv.lines ? mv.lines : null; CL.lineAt = mv && mv.lines ? mv.pick : 0; CL.allPgn = mv && mv.allPgn; CL.allName = (mv && mv.fname) || 'opening-table';
     setTree(mv && mv.tree, f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture');
     CL.linesFrom = f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture';
     if (r && r.moves.length && mv.lines) { vClass(); showLine(CL.lineAt, true); $('cBoard').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
