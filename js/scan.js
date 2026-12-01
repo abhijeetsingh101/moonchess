@@ -245,6 +245,7 @@ const esc1 = e => { if (e.key === 'Escape') close(); };
 function onPaste(e) { if (!U || U.step !== 'pick') return; const f = [...(e.clipboardData || {}).files || []].find(x => /^image\//.test(x.type)); if (f) { e.preventDefault(); takeFile(f); } }
 async function takeFile(f) {
   if (!f) return;
+  U.fname = String(f.name || '').replace(/\.[^.]+$/, '');
   U.busy = true; U.msg = ''; render();
   try {
     if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '')) { U.doc = await openPdf(f); U.pages = U.doc.numPages; U.page = 1; U.src = await pdfPage(U.doc, 1); }
@@ -354,7 +355,8 @@ function computeTable() {
   U.mkey = toFen(U.b, U.turn, U.castle); U.mgame = true; U.mn = L.moves.length; U.mjump = L.branch;
   U.mpgn = P.toPgn(L.start, L.moves.map(x => x.san), { Event: L.label });
   U.mok = true;
-  U.mmsg = `Read an opening table: the main line, ${t.lines.length} line${t.lines.length > 1 ? 's' : ''} and ${t.notes.length} note${t.notes.length === 1 ? '' : 's'}. Pick one to load; you can switch between them later in the classroom.` + (L.stop ? ` This one stops at "${L.stop}", which isn't a legal move there.` : '');
+  const nn = new Set(t.notes.map(x => x.note)).size, subs = t.notes.filter(x => x.sub).length;
+  U.mmsg = `Read an opening table: the main line, ${t.lines.length} line${t.lines.length > 1 ? 's' : ''}, ${nn} note${nn === 1 ? '' : 's'} and ${subs} variation${subs === 1 ? '' : 's'} inside the notes (${all.length} lines in all). Pick one to load; you can switch between them in the classroom, or download everything as one PGN.` + (L.stop ? ` This one stops at "${L.stop}", which isn't a legal move there.` : '');
 }
 function computeMoves() {
   if (U.table) return computeTable();
@@ -384,7 +386,20 @@ function computeMoves() {
 }
 // moves read from the start of the game can be loaded even when the diagram itself is unreadable
 function movesUsable() { return !!(U.moves && U.mgame && U.mpgn.trim() && P.play(U.mpgn).moves.length); }
-const lineName = l => { const from = l.split != null ? l.split : l.branch, tail = l.moves.slice(from, from + 4).map((x, i) => (x.before.turn === 'w' ? x.before.full + '.' : i === 0 ? x.before.full + '...' : '') + x.san).join(' '); return `${l.label}: ${tail}${l.moves.length > from + 4 ? ' …' : ''}`; };
+const lineName = l => { if (l.sub) return `${l.label} (${l.moves.length - l.branch} moves)`; const from = l.split != null ? l.split : l.branch, tail = l.moves.slice(from, from + 4).map((x, i) => (x.before.turn === 'w' ? x.before.full + '.' : i === 0 ? x.before.full + '...' : '') + x.san).join(' '); return `${l.label}: ${tail}${l.moves.length > from + 4 ? ' …' : ''}`; };
+// a picker of lines, grouped (table lines, then each note with its variations)
+function lineSelect(id, lines, at) {
+  let h = '', g = null;
+  lines.forEach((l, i) => { if (l.group !== g) { if (g != null) h += '</optgroup>'; g = l.group; h += `<optgroup label="${esc(g)}">`; } h += `<option value="${i}" ${i === at ? 'selected' : ''}>${esc(l.label)}</option>`; });
+  return `<select id="${id}">${h}</optgroup></select>`;
+}
+M.lineSelect = lineSelect;
+// save a PGN file
+function savePgn(text, name) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'application/x-chess-pgn' }));
+  a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+M.savePgn = savePgn;
 function movesCard() {
   if (!U.moves) return '';
   const read = U.mtext != null;
@@ -392,7 +407,8 @@ function movesCard() {
     ${U.mbusy ? `<p class="muted small" id="scMStat" aria-live="polite">${U.doc ? 'Reading the page…' : 'Reading the text…'}</p>`
       : !read ? `<p class="muted small" style="margin:4px 0">Printed moves next to the diagram can come too: the game that led to it, or the moves that follow.</p><div class="btns"><button class="btn small" id="scMRead">Read moves from the ${U.doc ? 'page' : 'picture'}</button></div>${U.doc ? '' : '<p class="muted small" style="margin:4px 0 0">The text reader runs in your browser. It downloads once (about 5 MB); your picture isn\'t uploaded. Works with printed letters (Nf3), not handwriting.</p>'}`
       : `${U.mmsg ? `<p class="note ${U.mok ? 'good' : 'bad'} small">${esc(U.mmsg)}</p>` : ''}
-        ${U.table ? `<label class="small">Line to load<select id="scLine">${tableLines().map((l, i) => `<option value="${i}" ${i === U.lineIdx ? 'selected' : ''}>${esc(lineName(l))}</option>`).join('')}</select></label>` : ''}
+        ${U.table ? `<label class="small">Line to load${lineSelect('scLine', tableLines().map(l => ({ label: lineName(l), group: l.group || 'Lines in the table' })), U.lineIdx)}</label>
+        <div class="btns"><button class="btn small alt" id="scAll">Download PGN with all variations</button></div>` : ''}
         <label class="small">PGN (check it against the page; you can edit it)<textarea id="scMoves" spellcheck="false" rows="5" aria-label="Moves read from the page">${esc(U.mpgn)}</textarea></label>`}
   </div>`;
 }
@@ -457,8 +473,8 @@ function render() {
       if (pgn) { // the box may have been edited: work out again where the diagram falls in the game
         const r = P.play(pgn);
         if (U.table && !U.medited && r.moves.length) { // a table: hand over every line so the coach can switch
-          const lines = tableLines().map(l => ({ label: lineName(l), pgn: P.toPgn(l.start, l.moves.map(x => x.san), { Event: l.label }), jump: l.branch }));
-          const out = [C.fen(U.table.end), { pgn, n: r.moves.length, jump: U.mjump, lines, pick: U.lineIdx }]; close(); cb(...out); return;
+          const lines = tableLines().map(l => ({ label: lineName(l), group: l.group || 'Lines in the table', pgn: P.toPgn(l.start, l.moves.map(x => x.san), { Event: l.label }), jump: l.branch }));
+          const out = [C.fen(U.table.end), { pgn, n: r.moves.length, jump: U.mjump, lines, pick: U.lineIdx, allPgn: U.table.pgn, fname: U.fname }]; close(); cb(...out); return;
         }
         if (r.moves.length) { const last = r.moves.at(-1), at = U.movesOnly || bad ? null : nearestPly(r.moves, r.end || C.make(last.before, last.m), U.b); mv = { pgn, n: r.moves.length, jump: at && at.diff === 0 ? at.ply : null, fromDiagram: !U.movesOnly && !bad && sqDiff(C.parse(r.start).b, U.b) === 0, stop: r.error ? r.error.token : null }; }
       }
@@ -468,6 +484,7 @@ function render() {
     mr && (mr.onclick = () => readMoves(false));
     mre && (mre.onclick = () => readMoves(!!U.doc && !U.mok));
     mt && (mt.oninput = () => { U.mpgn = mt.value; U.medited = true; });
+    const all = $('scAll'); all && (all.onclick = () => savePgn(U.table.pgn, (U.fname || 'opening-table') + ' - all variations.pgn'));
     const ln = $('scLine'); ln && (ln.onchange = () => { U.lineIdx = +ln.value; U.medited = false; U.mkey = null; render(); });
   }
   $('scX').onclick = close;

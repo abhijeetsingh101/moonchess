@@ -71,7 +71,9 @@ move is checked for legality. Words the OCR smudged ("€5", "6.04", "Of6") are 
 moves that look closest and fit the moves after them; these are listed so the coach can check them.
 ChessBase opening-table printouts (a main line, a grid of numbered lines with ". . ." for repeated moves,
 and footnotes on the following pages) are read as a table: every line and every footnote becomes its own
-line, the board is set from the main line, and the coach can switch lines in the classroom.
+line, the board is set from the main line, and the coach can switch lines in the classroom. The
+variations inside the notes (in [ ] and ( ), and alternatives after ";") are read too, nested as deep as
+they go, and the whole printout can be downloaded as one PGN with every variation.
 When the moves lead from the start of the game to the diagram, they also correct any diagram squares
 the picture reader got wrong. Printed letter notation (Nf3) works; figurine fonts in photos and
 handwritten scoresheets do not yet.
