@@ -279,6 +279,18 @@ async function ocrText(cv) {
   const w = await ocrW, r = await w.recognize(cv);
   return r.data.text || '';
 }
+async function pdfItems(doc, n) {
+  const tc = await (await doc.getPage(n)).getTextContent();
+  return tc.items.map(i => ({ s: i.str || '', x: i.transform[4], y: i.transform[5], h: Math.hypot(i.transform[2], i.transform[3]) }));
+}
+// a ChessBase-style opening table on this page: its notes run on over the next pages
+async function pdfTable(doc, n) {
+  const first = await pdfItems(doc, n), t0 = P.table([first]);
+  if (!t0) return null;
+  const pages = [first];
+  for (let k = n + 1; k <= Math.min(doc.numPages, n + 30); k++) { const it = await pdfItems(doc, k); if (P.table([it])) break; pages.push(it); }
+  return P.table(pages);
+}
 async function pdfText(doc, n) {
   const tc = await (await doc.getPage(n)).getTextContent();
   return tc.items.map(i => (i.str || '') + (i.hasEOL ? '\n' : ' ')).join('');
@@ -290,7 +302,7 @@ function pageWithoutBoard() {
   if (!U.movesOnly && U.r) { const r = U.r, m = r.w * .06; cx.fillStyle = '#fff'; cx.fillRect(r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m); }
   return cv;
 }
-function resetMoves() { Object.assign(U, { mtext: null, mkey: null, mpgn: '', mn: 0, medited: false, mbusy: false, mmsg: '', mok: true }); }
+function resetMoves() { Object.assign(U, { table: null, lineIdx: 0, mgame: false, mtext: null, mkey: null, mpgn: '', mn: 0, medited: false, mbusy: false, mmsg: '', mok: true }); }
 function mStat(t) { const e = $('scMStat'); if (e) e.textContent = t; }
 async function readMoves(useOcr) {
   if (!U || U.mbusy) return;
@@ -298,7 +310,13 @@ async function readMoves(useOcr) {
   const u = U;
   try {
     let text = '';
-    if (U.doc && !useOcr) text = await pdfText(U.doc, U.page);
+    U.table = null;
+    if (U.doc && !useOcr) {
+      const t = await pdfTable(U.doc, U.page);
+      if (U !== u) return;
+      if (t) { U.table = t; U.lineIdx = 0; U.mtext = 'table'; U.medited = false; U.mkey = null; U.mbusy = false; ocrLog = null; render(); return; }
+      text = await pdfText(U.doc, U.page);
+    }
     if (text.replace(/\s/g, '').length < 12) { // a photo, or a scanned PDF with no text layer
       if (!useOcr && !U.doc) useOcr = true;
       if (!useOcr) { if (U !== u) return; U.mbusy = false; U.mtext = ''; U.mmsg = 'This PDF page is a scan, so its text has to be read from the picture.'; U.mok = false; render(); return; }
@@ -323,7 +341,23 @@ function nearestPly(moves, end, b) {
   ps.forEach((p, i) => { if (i > 0 && p) { const d = sqDiff(p.b, b); if (d < bd) { bd = d; best = i; } } });
   return best > 0 ? { ply: best, pos: ps[best], diff: bd } : null;
 }
+function tableLines() { return U.table ? U.table.lines.concat(U.table.notes) : []; }
+function computeTable() {
+  const t = U.table, all = tableLines(), L = all[U.lineIdx] || all[0], end = t.end;
+  // the diagram on these pages is the position after the main line, so the moves set it exactly
+  if (!U.movesOnly) {
+    const d = sqDiff(end.b, U.b);
+    const x = t.main.moves.at(-1), lab = x.before.full + (x.before.turn === 'w' ? '.' : '...') + x.san;
+    if (d) U.msg = `The board is set from the table's main line (after ${lab})${d > 2 ? ', as the diagram itself didn\'t read cleanly' : ''}.`;
+    U.b = end.b.slice(); U.turn = end.turn; U.castle = Object.assign({}, end.castle); U.unsure = new Set();
+  }
+  U.mkey = toFen(U.b, U.turn, U.castle); U.mgame = true; U.mn = L.moves.length; U.mjump = L.branch;
+  U.mpgn = P.toPgn(L.start, L.moves.map(x => x.san), { Event: L.label });
+  U.mok = true;
+  U.mmsg = `Read an opening table: the main line, ${t.lines.length} line${t.lines.length > 1 ? 's' : ''} and ${t.notes.length} note${t.notes.length === 1 ? '' : 's'}. Pick one to load; you can switch between them later in the classroom.` + (L.stop ? ` This one stops at "${L.stop}", which isn't a legal move there.` : '');
+}
 function computeMoves() {
+  if (U.table) return computeTable();
   const tries = [];
   if (!U.movesOnly) [U.turn, U.turn === 'w' ? 'b' : 'w'].forEach(t => { if (!problems(U.b, t).length) tries.push({ kind: 'dia', turn: t, r: P.extract(U.mtext, toFen(U.b, t, U.castle)) }); });
   const g = { kind: 'game', r: P.extract(U.mtext) };
@@ -337,7 +371,7 @@ function computeMoves() {
     const p = g.at.pos; U.b = p.b.slice(); U.turn = p.turn; U.castle = Object.assign({}, p.castle); U.unsure = new Set();
     U.msg = `The moves show ${g.at.diff} square${g.at.diff > 1 ? 's' : ''} of the diagram ${g.at.diff > 1 ? 'were' : 'was'} misread, so the board has been corrected from them.`;
   }
-  U.mkey = toFen(U.b, U.turn, U.castle); U.mn = n;
+  U.mkey = toFen(U.b, U.turn, U.castle); U.mn = n; U.mgame = best.kind === 'game';
   U.mpgn = n ? P.toPgn(r.start, r.moves.map(x => x.san), { Event: 'From a ' + (U.doc ? 'PDF' : 'picture') }) : '';
   const p0 = C.parse(r.start), label = x => x.before.full + (x.before.turn === 'w' ? '.' : '...') + x.san;
   const guessed = r.moves.filter(x => x.guess), plural = (k, w) => k + ' ' + w + (k === 1 ? '' : 's');
@@ -348,6 +382,9 @@ function computeMoves() {
     + (guessed.length ? ` ${guessed.length === 1 ? 'One move was' : guessed.length + ' moves were'} smudged and worked out from the moves around ${guessed.length === 1 ? 'it' : 'them'}: ${guessed.map(label).join(', ')}. Check against the page.` : '')
     + (r.stop ? ` Stopped at "${r.stop}", which isn't a legal move there: fix it below if the game goes on.` : '');
 }
+// moves read from the start of the game can be loaded even when the diagram itself is unreadable
+function movesUsable() { return !!(U.moves && U.mgame && U.mpgn.trim() && P.play(U.mpgn).moves.length); }
+const lineName = l => { const from = l.split != null ? l.split : l.branch, tail = l.moves.slice(from, from + 4).map((x, i) => (x.before.turn === 'w' ? x.before.full + '.' : i === 0 ? x.before.full + '...' : '') + x.san).join(' '); return `${l.label}: ${tail}${l.moves.length > from + 4 ? ' …' : ''}`; };
 function movesCard() {
   if (!U.moves) return '';
   const read = U.mtext != null;
@@ -355,6 +392,7 @@ function movesCard() {
     ${U.mbusy ? `<p class="muted small" id="scMStat" aria-live="polite">${U.doc ? 'Reading the page…' : 'Reading the text…'}</p>`
       : !read ? `<p class="muted small" style="margin:4px 0">Printed moves next to the diagram can come too: the game that led to it, or the moves that follow.</p><div class="btns"><button class="btn small" id="scMRead">Read moves from the ${U.doc ? 'page' : 'picture'}</button></div>${U.doc ? '' : '<p class="muted small" style="margin:4px 0 0">The text reader runs in your browser. It downloads once (about 5 MB); your picture isn\'t uploaded. Works with printed letters (Nf3), not handwriting.</p>'}`
       : `${U.mmsg ? `<p class="note ${U.mok ? 'good' : 'bad'} small">${esc(U.mmsg)}</p>` : ''}
+        ${U.table ? `<label class="small">Line to load<select id="scLine">${tableLines().map((l, i) => `<option value="${i}" ${i === U.lineIdx ? 'selected' : ''}>${esc(lineName(l))}</option>`).join('')}</select></label>` : ''}
         <label class="small">PGN (check it against the page; you can edit it)<textarea id="scMoves" spellcheck="false" rows="5" aria-label="Moves read from the page">${esc(U.mpgn)}</textarea></label>`}
   </div>`;
 }
@@ -400,7 +438,8 @@ function render() {
         <label>Position code (FEN)<input id="scFen" value="${esc(fen)}" spellcheck="false"></label>
         ${probs.length ? `<p class="note bad">${probs.map(esc).join(' ')}</p>` : '<p class="note good">Looks like a legal position.</p>'}
         ${movesCard()}
-        <div class="btns"><button class="btn" id="scGo" ${probs.length ? 'disabled' : ''}>${esc(U.cta)}</button><button class="btn alt" id="scRe">Back to the picture</button></div>
+        ${probs.length && movesUsable() ? '<p class="note small">The board didn\'t read cleanly, but the moves did: loading uses the game from the moves, so the diagram isn\'t needed.</p>' : ''}
+        <div class="btns"><button class="btn" id="scGo" ${probs.length && !movesUsable() ? 'disabled' : ''}>${esc(U.cta)}</button><button class="btn alt" id="scRe">Back to the picture</button></div>
       </div></div>`;
     drawReview();
     box.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => { U.tool = b.dataset.tool; box.querySelectorAll('[data-tool]').forEach(x => x.classList.toggle('on', x === b)); });
@@ -412,11 +451,16 @@ function render() {
     $('scFen').onchange = e => { try { const p = C.parse(e.target.value); if (p.b.length === 64) { U.b = p.b; U.turn = p.turn; U.castle = p.castle; U.unsure.clear(); } } catch (er) { } render(); };
     $('scRe').onclick = () => { U.step = 'crop'; render(); };
     $('scGo').onclick = () => {
-      const f = toFen(U.b, U.turn, U.castle), cb = U.onFen, pgn = U.moves && U.mpgn.trim();
+      const bad = problems(U.b, U.turn).length > 0; // a game read from move 1 doesn't need the diagram
+      const f = bad ? C.START : toFen(U.b, U.turn, U.castle), cb = U.onFen, pgn = U.moves && U.mpgn.trim();
       let mv = null;
       if (pgn) { // the box may have been edited: work out again where the diagram falls in the game
         const r = P.play(pgn);
-        if (r.moves.length) { const last = r.moves.at(-1), at = U.movesOnly ? null : nearestPly(r.moves, r.end || C.make(last.before, last.m), U.b); mv = { pgn, n: r.moves.length, jump: at && at.diff === 0 ? at.ply : null, fromDiagram: !U.movesOnly && sqDiff(C.parse(r.start).b, U.b) === 0, stop: r.error ? r.error.token : null }; }
+        if (U.table && !U.medited && r.moves.length) { // a table: hand over every line so the coach can switch
+          const lines = tableLines().map(l => ({ label: lineName(l), pgn: P.toPgn(l.start, l.moves.map(x => x.san), { Event: l.label }), jump: l.branch }));
+          const out = [C.fen(U.table.end), { pgn, n: r.moves.length, jump: U.mjump, lines, pick: U.lineIdx }]; close(); cb(...out); return;
+        }
+        if (r.moves.length) { const last = r.moves.at(-1), at = U.movesOnly || bad ? null : nearestPly(r.moves, r.end || C.make(last.before, last.m), U.b); mv = { pgn, n: r.moves.length, jump: at && at.diff === 0 ? at.ply : null, fromDiagram: !U.movesOnly && !bad && sqDiff(C.parse(r.start).b, U.b) === 0, stop: r.error ? r.error.token : null }; }
       }
       close(); cb(f, mv);
     };
@@ -424,6 +468,7 @@ function render() {
     mr && (mr.onclick = () => readMoves(false));
     mre && (mre.onclick = () => readMoves(!!U.doc && !U.mok));
     mt && (mt.oninput = () => { U.mpgn = mt.value; U.medited = true; });
+    const ln = $('scLine'); ln && (ln.onchange = () => { U.lineIdx = +ln.value; U.medited = false; U.mkey = null; render(); });
   }
   $('scX').onclick = close;
 }

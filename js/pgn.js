@@ -15,6 +15,12 @@
     const w2 = loose(want.length > 1 && /^[kqrbn][a-h1-8]/.test(want) && !/^b[1-8]$/.test(want.slice(0, 2)) ? want[0].toUpperCase() + want.slice(1) : want);
     m = ms.find(x => loose(clean(C.san(p, x))) === w2);
     if (m) return m;
+    // more disambiguation than needed, as ChessBase prints when the other piece is pinned: "Ndxb4" for Nxb4
+    const ov = /^([KQRBN])([a-h])?([1-8])?x?([a-h][1-8])$/.exec(want);
+    if (ov && (ov[2] || ov[3])) {
+      const hit = ms.filter(x => x.piece[1] === ov[1] && C.sqName(x.to) === ov[4] && (!ov[2] || C.sqName(x.from)[0] === ov[2]) && (!ov[3] || C.sqName(x.from)[1] === ov[3]));
+      if (hit.length === 1) return hit[0];
+    }
     // plain coordinates like e2e4
     if (/^[a-h][1-8][a-h][1-8][qrbn]?$/i.test(want)) return C.fromUci(p, want.toLowerCase()) || null;
     return null;
@@ -68,8 +74,12 @@
   function tidy(w) {
     let t = String(w).replace(/[♔♚♕♛♖♜♗♝♘♞♙♟€©¢ﬁ]/g, c => c in FIG ? FIG[c] : OCR_CH[c])
       .replace(/^[^A-Za-z0-9]+/, '').replace(/[!?±∓=+\-:,;.)\]}*'"]+$/, m => (/^=[QRBN]/.test(m) ? m : '') + (/[+#]/.test(m) ? '+' : ''));
-    if (/^[0Oo]-[0Oo](-[0Oo])?$/.test(t.replace(/\+$/, ''))) t = t.replace(/[0o]/g, 'O');
-    else t = t.replace(/^[O0](?=x?[a-h][1-8])/, 'Q');
+    if (/^[0Oo]-[0Oo](-[0Oo])?$/.test(t.replace(/\+$/, ''))) return t.replace(/[0o]/g, 'O');
+    t = t.replace(/^[O0](?=x?[a-h][1-8])/, 'Q');
+    // keep the move up to its last square (and a promotion on the last rank); after that come only
+    // marks such as "?!", "N" for a novelty, "↑" or "±"
+    const core = /^(.*[a-h][1-8](?:(?<=[18])=?[QRBN])?)(.+)$/.exec(t);
+    if (core && !/^[a-h][1-8]/.test(core[2])) t = core[1] + (/[+#]/.test(core[2]) ? '+' : '');
     return t;
   }
   const plain = s => String(s).replace(/[+#!?=x]/g, '').replace(/^0-0(-0)?$/, m => m.replace(/0/g, 'O'));
@@ -95,7 +105,9 @@
   // a word that could be a smudged move: short, with a rank digit or a piece letter in front
   const movey = w => { const t = tidy(w); return t.length > 0 && t.length <= 6 && (/[0-9]/.test(t) || /^[KQRBN][a-hx1-8]/.test(t)); };
   // legal moves that a smudged word could be, closest first
+  let GUESS = true; // off for exact text (a PDF's text layer): there a word that isn't legal is the book's, not a smudge
   function nearMoves(p, w) {
+    if (!GUESS) return [];
     const t = plain(tidy(w)); if (!t || t.length > 8 || !/[a-hA-Z0-9]/.test(t)) return [];
     const t2 = plain(rankFix(tidy(w))), out = [];
     for (const m of C.legal(p)) {
@@ -206,7 +218,11 @@
 
   const quality = r => r.moves.length * 2 - (r.cost || 0);
   // best reading of the text from one starting position
-  function extract(text, startFen) {
+  function extract(text, startFen, opts) {
+    const g0 = GUESS; GUESS = !(opts && opts.exact);
+    try { return extract1(text, startFen); } finally { GUESS = g0; }
+  }
+  function extract1(text, startFen) {
     const t = String(text);
     if (/\[\s*(Event|White|FEN)\s+"/.test(t)) { // a real PGN: read it as one
       const r = play(t, startFen);
@@ -217,5 +233,104 @@
     return [a, b].filter(Boolean).sort((x, y) => quality(y) - quality(x))[0] || { start: C.fen(p0), moves: [], stop: null, end: p0, cost: 0 };
   }
 
-  root.PGN = { fromSan, tokens, play, toPgn, extract, items, quality };
+  /* ---------- ChessBase-style opening tables ----------
+     "1.d4 Nf6 … 5.Bg2 Nc6" on top, a header of move numbers (6 7 8 … 14), numbered rows below it with
+     White's move over Black's in each cell, ". . ." for "same as the row above", and small footnote
+     numbers whose notes (on this and the next pages) give alternatives to the marked move.
+     Input: PDF text items per page, each { s, x, y, h } (y grows upwards, h = font size). */
+  const EX = { exact: true };
+  function table(pages) {
+    const P0 = pages[0].filter(i => i.s && i.s.trim());
+    if (!P0.length) return null;
+    const sizes = {}; P0.forEach(i => { const k = Math.round(i.h); sizes[k] = (sizes[k] || 0) + 1; });
+    const H = +Object.entries(sizes).sort((a, b) => b[1] - a[1])[0][0];
+    const big = i => i.h >= H * .8, small = i => i.h < H * .75;
+    const num = i => /^\d{1,2}$/.test(i.s.trim());
+    // header: 3+ consecutive move numbers on one line
+    let head = null;
+    const ys = [...new Set(P0.filter(i => big(i) && num(i)).map(i => Math.round(i.y)))];
+    for (const y of ys) {
+      const row = P0.filter(i => big(i) && num(i) && Math.abs(i.y - y) < 2).sort((a, b) => a.x - b.x);
+      if (row.length >= 3 && row.every((c, k) => k === 0 || +c.s - +row[k - 1].s === 1)) { head = row; break; }
+    }
+    if (!head) return null;
+    const hy = head[0].y, cols = head.map(c => ({ n: +c.s, x: c.x })), gap = (cols.at(-1).x - cols[0].x) / Math.max(1, cols.length - 1);
+    const mainText = P0.filter(i => i.y > hy + 2 && i.y < hy + 60).sort((a, b) => b.y - a.y || a.x - b.x).map(i => i.s).join(' ');
+    // row labels: big numbers left of the first column
+    const labels = P0.filter(i => big(i) && num(i) && i.y < hy - 2 && i.x < cols[0].x - gap * .25).sort((a, b) => b.y - a.y);
+    if (!labels.length) return null;
+    const step = labels.length > 1 ? (labels[0].y - labels.at(-1).y) / (labels.length - 1) : 50;
+    const rows = labels.map((l, r) => {
+      const top = l.y + step * .3, bot = l.y - step * .7;
+      const band = P0.filter(i => i.y <= top && i.y > bot && i.x > cols[0].x - gap * .25 && i.x < cols.at(-1).x + gap * .75);
+      const cells = {};
+      const colOf = x => { let b = null; cols.forEach(c => { if (!b || Math.abs(c.x - x) < Math.abs(b.x - x)) b = c; }); return Math.abs(b.x - x) < gap * .45 ? b.n : null; };
+      const words = band.filter(i => big(i));
+      words.forEach(i => { const c = colOf(i.x); if (c == null) return; const side = i.y >= l.y - step * .15 ? 'w' : 'b'; (cells[c] = cells[c] || {})[side] = { s: i.s.trim(), x: i.x, y: i.y }; });
+      // footnote numbers: small, raised, just right of a move
+      band.filter(i => small(i) && num(i)).forEach(f => {
+        let best = null;
+        Object.entries(cells).forEach(([c, cl]) => ['w', 'b'].forEach(sd => { const w = cl[sd]; if (w && w.x <= f.x + 2 && Math.abs(w.y - (f.y - H * .35)) < H * .4 && (!best || w.x > best.w.x)) best = { c: +c, sd, w }; }));
+        if (best) best.w.note = +f.s;
+      });
+      return { n: +l.s, cells };
+    });
+    // fill ". . ." from the row above
+    const same = s => s.replace(/\s/g, '') === '...';
+    rows.forEach((r, k) => cols.forEach(c => ['w', 'b'].forEach(sd => {
+      const cell = r.cells[c.n] && r.cells[c.n][sd];
+      if (cell && same(cell.s)) { const up = k && rows[k - 1].cells[c.n] && rows[k - 1].cells[c.n][sd]; r.cells[c.n][sd] = up ? Object.assign({}, up, { note: cell.note }) : null; }
+    })));
+    // the main line
+    const main = extract(mainText, null, EX);
+    if (!main.moves.length) return null;
+    const mainEnd = main.end;
+    // each row as a line; remember which ply each footnote is on
+    const notesAt = {}, lines = [];
+    rows.forEach(r => {
+      let txt = '';
+      for (const c of cols) {
+        const cl = r.cells[c.n] || {}, w = cl.w, b = cl.b;
+        if (!w && !b) break;
+        txt += w ? ` ${c.n}.${w.s}` : ` ${c.n}...`;
+        if (b) txt += ' ' + b.s;
+        if (!b) break;
+      }
+      const res = extract(txt, C.fen(mainEnd), EX);
+      const all = main.moves.concat(res.moves);
+      // where this row leaves the row above it, for telling the lines apart
+      const prev = lines.at(-1); let split = main.moves.length;
+      if (prev) while (split < all.length && prev.moves[split] && prev.moves[split].san === all[split].san) split++;
+      lines.push({ label: 'Line ' + r.n, start: main.start, moves: all, branch: main.moves.length, split: Math.min(split, all.length - 1), stop: res.stop });
+      // footnote → ply in this line (first row that shows it wins)
+      for (const c of cols) ['w', 'b'].forEach(sd => {
+        const cl = r.cells[c.n] && r.cells[c.n][sd]; if (!cl || !cl.note || notesAt[cl.note]) return;
+        const ply = main.moves.length + (c.n - mainEnd.full) * 2 + (sd === 'b' ? 1 : 0) - (mainEnd.turn === 'b' ? 1 : 0);
+        if (ply < all.length) notesAt[cl.note] = { line: lines.length - 1, ply, san: all[ply].san, full: c.n, sd };
+      });
+    });
+    // the notes: a small number then text, on this page below the table and on the next pages
+    const noteText = {}; let cur = null;
+    const tableBottom = labels.at(-1).y - step * .7;
+    pages.forEach((pg, k) => pg.forEach(i => {
+      if (k === 0 && i.y > tableBottom) return;
+      const t = (i.s || '').trim(); if (!t) return;
+      if (small(i) && /^\d{1,3}$/.test(t)) { cur = +t; noteText[cur] = ''; return; }
+      if (cur != null) noteText[cur] += ' ' + t;
+    }));
+    const notes = [];
+    Object.keys(notesAt).map(Number).sort((a, b) => a - b).forEach(n => {
+      const at = notesAt[n], base = lines[at.line], txt = noteText[n]; if (!txt) return;
+      // usually an alternative to the marked move; otherwise it carries on after it
+      const before = base.moves[at.ply].before, mv = base.moves[at.ply], after = base.moves[at.ply + 1] ? base.moves[at.ply + 1].before : C.make(mv.before, mv.m);
+      let r = extract(txt, C.fen(before), EX), from = at.ply;
+      if (!r.moves.length && after) { r = extract(txt, C.fen(after), EX); from = at.ply + 1; }
+      if (!r.moves.length) return;
+      const mark = at.full + (at.sd === 'w' ? '.' : '...') + at.san;
+      notes.push({ label: `Note ${n}: ${from === at.ply ? 'instead of' : 'after'} ${mark}`, start: base.start, moves: base.moves.slice(0, from).concat(r.moves), branch: from, note: n });
+    });
+    return { main, lines, notes, cols: cols.length, rows: rows.length, end: mainEnd };
+  }
+
+  root.PGN = { fromSan, tokens, play, toPgn, extract, items, quality, table };
 })(typeof window !== 'undefined' ? window : globalThis);

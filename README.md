@@ -69,6 +69,9 @@ model (about 5 MB, from jsDelivr); the picture itself is never uploaded.
 The main line is found by its move numbers, variations in brackets and commentary are skipped, and every
 move is checked for legality. Words the OCR smudged ("€5", "6.04", "Of6") are worked out from the legal
 moves that look closest and fit the moves after them; these are listed so the coach can check them.
+ChessBase opening-table printouts (a main line, a grid of numbered lines with ". . ." for repeated moves,
+and footnotes on the following pages) are read as a table: every line and every footnote becomes its own
+line, the board is set from the main line, and the coach can switch lines in the classroom.
 When the moves lead from the start of the game to the diagram, they also correct any diagram squares
 the picture reader got wrong. Printed letter notation (Nf3) works; figurine fonts in photos and
 handwritten scoresheets do not yet.
