@@ -515,7 +515,8 @@ function showLine(i, first) {
   cLoad(r.start, r.moves); if (l.jump) goPly(l.jump);
   $('cImp').value = l.pgn; $('cImpMsg').textContent = `${r.moves.length} moves loaded.`;
   const at = l.jump ? CL.line[l.jump - 1] : null;
-  cSay(`${first ? `Opening table loaded from your ${CL.linesFrom}: ${(k => k + (k === 1 ? ' line' : ' lines'))(CL.lines.filter(x => /^Line/.test(x.label)).length)} and ${(k => k + (k === 1 ? ' note' : ' notes'))(CL.lines.filter(x => /^Note/.test(x.label)).length)}. ` : ''}${l.label.split(':')[0]}, shown ${at ? 'after ' + moveLabel(l.jump - 1) : 'at the start'}. Use ▶ to play through it${first ? ', and pick another line under "Load a position or game"' : ''}.`);
+  const nLines = CL.lines.filter(x => x.group === 'Lines in the table').length, nNotes = new Set(CL.lines.map(x => x.group).filter(g => g !== 'Lines in the table')).size;
+  cSay(`${first ? `Opening table loaded from your ${CL.linesFrom}: ${nLines} table lines and ${nNotes} notes, ${CL.lines.length} lines in all with every variation. ` : ''}${l.label.replace(/ \(\d+ moves\)$/, '').split(': ')[0]}, shown ${at ? 'after ' + moveLabel(l.jump - 1) : 'at the start'}. Use ▶ to play through it${first ? '. Pick another line, or download them all as one PGN, under "Load a position or game"' : ''}.`);
 }
 function cLoad(fen, hist) {
   CL.pos = C.parse(fen); CL.hist = []; CL.pending = null; CL.poll = null; cM.cands = []; CL.stage = 'mark';
@@ -594,7 +595,7 @@ function vClass() {
       <div class="card glass"><h3>Load a position or game</h3>
         <label class="drop small-drop" id="cDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="cDropF" hidden><span class="ic"><svg><use href="#i-deck"/></svg></span>
           <span><b>From a picture or PDF</b><span class="muted small"> Drop a screenshot, photo or book page with a diagram, or tap to choose. MoonChess reads the position and the printed moves, and you check both.</span></span></label>
-        ${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)}<select id="cLines">${CL.lines.map((l, i) => `<option value="${i}" ${i === CL.lineAt ? 'selected' : ''}>${esc(l.label)}</option>`).join('')}</select></label>` : ''}
+        ${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)} (${CL.lines.length})${M.lineSelect('cLines', CL.lines, CL.lineAt)}</label>${CL.allPgn ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}` : ''}
         <p class="muted small">Or paste a FEN, a PGN, or moves from Lichess or Chess.com.</p>
         <textarea id="cImp" placeholder="FEN or PGN" aria-label="FEN or PGN"></textarea>
         <div class="btns"><button class="btn small" id="cLoad">Load on the board</button><button class="btn small alt" id="cToDeck">Add mistakes to Mistake Deck</button><span class="muted small" id="cImpMsg"></span></div></div>
@@ -632,7 +633,7 @@ function vClass() {
   const chB = $('cChapB'); chB && (chB.onclick = () => { const v = $('cChap').value.trim() || 'Chapter'; recEv({ k: 'ch', x: v }); $('cChap').value = ''; cSay('Chapter bookmark added: ' + v); });
   const fromPic = f => M.scanOpen((fen, mv) => {
     const r = mv && P.play(mv.pgn);
-    CL.lines = mv && mv.lines ? mv.lines : null; CL.lineAt = mv && mv.lines ? mv.pick : 0;
+    CL.lines = mv && mv.lines ? mv.lines : null; CL.lineAt = mv && mv.lines ? mv.pick : 0; CL.allPgn = mv && mv.allPgn; CL.allName = (mv && mv.fname) || 'opening-table';
     CL.linesFrom = f && /pdf/i.test(f.type || f.name || '') ? 'PDF' : 'picture';
     if (r && r.moves.length && mv.lines) { vClass(); showLine(CL.lineAt, true); $('cBoard').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
     if (r && r.moves.length) {
@@ -651,9 +652,10 @@ function vClass() {
   dz.ondragleave = () => dz.classList.remove('over');
   dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) fromPic(f); };
   const cl = $('cLines'); cl && (cl.onchange = () => showLine(+cl.value));
+  const ca = $('cAll'); ca && (ca.onclick = () => M.savePgn(CL.allPgn, CL.allName + ' - all variations.pgn'));
   $('cLoad').onclick = () => {
     const v = $('cImp').value.trim(), msg = $('cImpMsg'); if (!v) return;
-    if (CL.lines && v !== CL.lines[CL.lineAt].pgn) { CL.lines = null; const c = $('cLines'); c && c.closest('label').remove(); }
+    if (CL.lines && v !== CL.lines[CL.lineAt].pgn) { CL.lines = null; CL.allPgn = null; vClass(); $('cImp').value = v; }
     if (validFen(v)) { cLoad(v); msg.textContent = 'Position loaded.'; return; }
     const r = P.play(v);
     if (r.error && !r.moves.length) { msg.textContent = 'That isn\'t a FEN or a move list I can read.'; return; }

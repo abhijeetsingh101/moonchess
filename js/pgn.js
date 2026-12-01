@@ -322,15 +322,100 @@
     Object.keys(notesAt).map(Number).sort((a, b) => a - b).forEach(n => {
       const at = notesAt[n], base = lines[at.line], txt = noteText[n]; if (!txt) return;
       // usually an alternative to the marked move; otherwise it carries on after it
-      const before = base.moves[at.ply].before, mv = base.moves[at.ply], after = base.moves[at.ply + 1] ? base.moves[at.ply + 1].before : C.make(mv.before, mv.m);
-      let r = extract(txt, C.fen(before), EX), from = at.ply;
-      if (!r.moves.length && after) { r = extract(txt, C.fen(after), EX); from = at.ply + 1; }
-      if (!r.moves.length) return;
-      const mark = at.full + (at.sd === 'w' ? '.' : '...') + at.san;
-      notes.push({ label: `Note ${n}: ${from === at.ply ? 'instead of' : 'after'} ${mark}`, start: base.start, moves: base.moves.slice(0, from).concat(r.moves), branch: from, note: n });
+      const mv = base.moves[at.ply], after = base.moves[at.ply + 1] ? base.moves[at.ply + 1].before : C.make(mv.before, mv.m);
+      let tr = tree(txt, C.fen(mv.before)), from = at.ply;
+      if (!tr.length) { tr = tree(txt, C.fen(after)); from = at.ply + 1; }
+      if (!tr.length) return;
+      const mark = at.full + (at.sd === 'w' ? '.' : '...') + at.san, head = base.moves.slice(0, from);
+      paths(tr, head, [], []).forEach((p, k) => notes.push({
+        label: `Note ${n}${p.names.length ? ' › ' + p.names.join(' › ') : `: ${from === at.ply ? 'instead of' : 'after'} ${mark}`}`,
+        group: `Note ${n} (${from === at.ply ? 'instead of' : 'after'} ${mark})`, start: base.start, moves: p.moves, branch: k > 0 ? p.at : from, note: n, sub: k > 0
+      }));
     });
-    return { main, lines, notes, cols: cols.length, rows: rows.length, end: mainEnd };
+    // the whole printout as one PGN: main line, the table's lines, every note and every variation in them
+    const pgn = pgnOf(lines.concat(notes).map(l => l.moves), { Event: 'Opening table', Annotator: 'Read by MoonChess' });
+    return { main, lines, notes, pgn, cols: cols.length, rows: rows.length, end: mainEnd };
   }
 
-  root.PGN = { fromSan, tokens, play, toPgn, extract, items, quality, table };
+  /* ---------- notes with variations: "15...Qb2? [ 15...Qe5 16.Qa3+ ( 16.Na3 Qd5; 16.Nd2 Qd5! ) 16...c5 ]" ----------
+     A bracket is an alternative to the move just before it; ";" starts another alternative to that same move.
+     Moves are only taken where the numbering says a move is due (or as Black's reply straight after White's),
+     so the commentary around them isn't read as moves. Exact text only: no guessing. */
+  function treeTokens(text) {
+    const s = String(text).replace(/…/g, '...').replace(/[–—−]/g, '-').replace(/ /g, ' ').replace(/\{[^}]*\}/g, ' ').replace(/([()[\];])/g, ' $1 ');
+    const out = [];
+    for (let w of s.split(/\s+/)) {
+      if (!w) continue;
+      if (w === '(' || w === '[') { out.push({ open: 1 }); continue; }
+      if (w === ')' || w === ']') { out.push({ close: 1 }); continue; }
+      if (w === ';') { out.push({ semi: 1 }); continue; }
+      const a = /^(\d{1,3})(\.\.\.|\.)(.*)$/.exec(w);
+      if (a) { out.push({ n: +a[1], black: a[2].length > 1 }); w = a[3]; if (!w) continue; }
+      out.push({ w });
+    }
+    return out;
+  }
+  // one sequence of moves with its variations, until ")" / "]" / ";" or the end
+  function seq(tok, i, pos0) {
+    const moves = []; let pos = pos0, due = null, adj = false;
+    while (i < tok.length) {
+      const t = tok[i];
+      if (t.close || t.semi) return { moves, i: i + 1, end: t.close ? 'close' : 'semi' };
+      if (t.open) {
+        const last = moves.at(-1); i++;
+        for (;;) {
+          let r = last ? seq(tok, i, last.before) : null;
+          if (last && !r.moves.length) { const r2 = seq(tok, i, pos); if (r2.moves.length) { r = r2; r.after = true; } }
+          if (!r) { r = seq(tok, i, pos); r.moves = []; } // a bracket before any move: comment only
+          if (r.moves.length) (r.after ? (last.after = last.after || []) : (last.vars = last.vars || [])).push(r.moves);
+          i = r.i; if (r.end !== 'semi') break;
+        }
+        due = null; adj = false; continue;
+      }
+      if (t.n) { due = t; i++; continue; }
+      i++;
+      const black = pos.turn === 'b';
+      if ((due && due.n === pos.full && due.black === black) || adj) {
+        const e = exactMove(pos, t.w);
+        if (e) { moves.push({ m: e.m, san: C.san(pos, e.m), uci: C.uci(e.m), before: pos }); adj = !black; pos = C.make(pos, e.m); due = null; continue; }
+      }
+      if (isWord(t)) { adj = false; due = null; }
+    }
+    return { moves, i, end: 'eof' };
+  }
+  function tree(text, fen) { return seq(treeTokens(text), 0, C.parse(fen || C.START)).moves; }
+
+  // every line through a tree: [{ moves, path: [labels of the variations taken] }]
+  function paths(moves, prefix, names, out) {
+    out.push({ moves: prefix.concat(moves), names, at: prefix.length });
+    moves.forEach((x, k) => {
+      const lab = y => y.before.full + (y.before.turn === 'w' ? '.' : '...') + y.san;
+      (x.vars || []).forEach(v => paths(v, prefix.concat(moves.slice(0, k)), names.concat(lab(v[0])), out));
+      (x.after || []).forEach(v => paths(v, prefix.concat(moves.slice(0, k + 1)), names.concat(lab(v[0])), out));
+    });
+    return out;
+  }
+
+  // many lines merged into one tree and written as PGN with variations; the first line is the main one
+  function pgnOf(lines, tags) {
+    const root = { kids: [] };
+    lines.forEach(L => { let n = root; L.forEach(x => { let c = n.kids.find(k => k.san === x.san); if (!c) { c = { san: x.san, before: x.before, kids: [] }; n.kids.push(c); } n = c; }); });
+    const num = (p, force) => p.turn === 'w' ? p.full + '. ' : force ? p.full + '... ' : '';
+    const go = (n, force) => {
+      let s = '';
+      while (n.kids.length) {
+        const [main, ...alts] = n.kids;
+        s += num(main.before, force) + main.san + ' ';
+        alts.forEach(a => { s += '(' + (num(a.before, true) + a.san + ' ' + go(a, false)).trim() + ') '; });
+        force = alts.length > 0; n = main;
+      }
+      return s;
+    };
+    const first = root.kids[0], start = first ? C.fen(first.before) : C.START;
+    const t = Object.assign({ Event: 'MoonChess import', Result: '*' }, tags || {});
+    if (start !== C.START) { t.SetUp = '1'; t.FEN = start; }
+    return Object.entries(t).map(([k, v]) => `[${k} "${String(v).replace(/"/g, "'")}"]`).join('\n') + '\n\n' + go(root, true).replace(/\s+/g, ' ').trim() + ' ' + t.Result + '\n';
+  }
+
+  root.PGN = { fromSan, tokens, play, toPgn, extract, items, quality, table, tree, paths, pgnOf };
 })(typeof window !== 'undefined' ? window : globalThis);
