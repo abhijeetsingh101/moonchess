@@ -420,13 +420,16 @@ function cPlay(m, quiet, by) {
     recEv({ k: 'cap', x: 'Thought about ' + cands.join(', ') + ', played ' + san + '.' });
   }
   const i = CL.hist.length;
-  if (CL.line.length > i && C.uci(CL.line[i].m) !== C.uci(m)) { CL.cut = CL.line.slice(i); CL.cutAt = i; CL.line = CL.line.slice(0, i); }
-  if (CL.line.length === i) { CL.line.push({ pos: CL.pos, m, san }); CL.end = after; }
+  let branched = null;
+  // a different move where the game already goes on: keep those moves and make this a new variation
+  if (CL.tree || (CL.line.length > i && C.uci(CL.line[i].m) !== C.uci(m))) branched = addToTree(i, m, san);
+  else if (CL.line.length === i) { CL.line.push({ pos: CL.pos, m, san }); CL.end = after; }
   CL.hist = CL.line.slice(0, i + 1); CL.pos = after; CL.pending = null; cM.cands = []; CL.stage = 'mark';
   cB.fx(m); if (C.inCheck(after)) window.FX.sfx('check');
   recEv({ k: 'mv', u: C.uci(m) });
   const st = C.status(after);
-  if (!quiet) cSay(st ? { checkmate: 'Checkmate on the board!', stalemate: 'Stalemate.', fifty: 'Draw by the fifty-move rule.', insufficient: 'Draw: not enough material.' }[st] || st : `${by || (CL.actor === 'coach' ? 'Coach' : 'Student')} played ${san}.`);
+  if (!quiet) cSay(st ? { checkmate: 'Checkmate on the board!', stalemate: 'Stalemate.', fifty: 'Draw by the fifty-move rule.', insufficient: 'Draw: not enough material.' }[st] || st
+    : `${by || (CL.actor === 'coach' ? 'Coach' : 'Student')} played ${san}${branched === 'new' ? ', a new variation. The moves that were there are kept' : branched === 'known' ? ', a move that was already there' : ''}.`);
   cSync(); cEngine();
 }
 function cMove(m) {
@@ -484,7 +487,7 @@ function goPly(i) {
   CL.hist = CL.line.slice(0, i); CL.pos = plyPos(i); CL.pending = null; CL.stage = 'mark'; if (cM) cM.cands = [];
   recEv({ k: 'pos', fen: C.fen(CL.pos) });
   const h = CL.hist.at(-1);
-  cSay(i === 0 ? 'Start position.' : `After ${moveLabel(i - 1)}.` + (i < CL.line.length ? ' Later moves are kept; play a different move to start a new line.' : ''));
+  cSay(i === 0 ? 'Start position.' : `After ${moveLabel(i - 1)}.` + (i < CL.line.length ? ' Play a different move here to add it as a new variation; the moves already there are kept.' : ''));
   cSync(); cEngine();
 }
 const moveLabel = k => { const x = CL.line[k]; return x.pos.full + (x.pos.turn === 'w' ? '. ' : '... ') + x.san; };
@@ -515,6 +518,29 @@ function goNode(n) {
   const at = path.indexOf(n) + 1;
   cLoad(CL.treeStart, path.map(x => ({ m: x.m, san: x.san }))); goPly(at);
   if (n.comment) cSay(n.comment);
+}
+// play a move into the tree at ply i: follow it if it's already there, otherwise add it as a new
+// variation (or as the next move if the line ends here). Turns a plain game into a tree the first time.
+function addToTree(i, m, san) {
+  if (!CL.tree) {
+    const root = P.treeOf([CL.line.map(x => ({ m: x.m, san: x.san, before: x.pos }))]);
+    root.start = C.fen(CL.start); setTree(root, 'game');
+    const el = $('cMoves'); if (el) { el.classList.add('tree'); el.innerHTML = ''; const h = el.closest('.mlist') && el.closest('.mlist').querySelector('b'); if (h) h.textContent = 'Moves and variations'; }
+  }
+  const node = i ? treeNodeAt(i) : CL.tree;
+  if (!node) { CL.line = CL.line.slice(0, i).concat([{ pos: CL.pos, m, san }]); CL.end = C.make(CL.pos, m); return null; } // the board's line isn't in the tree: just play on
+  let kid = node.kids.find(k => k.san === san), how = 'known';
+  if (!kid) {
+    how = node.kids.length ? 'new' : 'next';
+    kid = { id: ++CL.tree.size, san, m, before: CL.pos, kids: [], parent: node === CL.tree ? null : node };
+    node.kids.push(kid); CL.tmap[kid.id] = kid;
+    const el = $('cMoves'); if (el) el.innerHTML = ''; // redraw the tree with the new move
+  }
+  // the line on the board: up to this move, then on along its main line
+  const path = []; for (let x = kid; x; x = x.parent) path.unshift(x);
+  for (let x = kid; x.kids.length;) { x = x.kids[0]; path.push(x); }
+  CL.line = path.map(x => ({ pos: x.before, m: x.m, san: x.san })); const last = path.at(-1); CL.end = C.make(last.before, last.m); CL.cut = null;
+  return how === 'next' ? null : how;
 }
 function setTree(root, from) { CL.tree = root; CL.treeStart = root ? root.start || C.START : null; CL.tmap = root ? treeMap(root) : null; CL.treeFrom = from || ''; }
 function cTreeView() {
@@ -638,7 +664,7 @@ function vClass() {
       <div class="card glass"><h3>Load a position or game</h3>
         <label class="drop small-drop" id="cDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="cDropF" hidden><span class="ic"><svg><use href="#i-deck"/></svg></span>
           <span><b>From a picture or PDF</b><span class="muted small"> Drop a screenshot, photo or book page with a diagram, or tap to choose. MoonChess reads the position and the printed moves, and you check both.</span></span></label>
-        ${CL.tree && !CL.lines ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)} (${CL.lines.length})${M.lineSelect('cLines', CL.lines, CL.lineAt)}</label>${CL.allPgn ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}` : ''}
+        ${CL.tree && !CL.lines && !CL.allPgn ? (CL.allName = CL.allName || 'class game', '') : ''}${CL.tree && !CL.lines ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}${CL.lines ? `<label class="small cline">Line from your ${esc(CL.linesFrom)} (${CL.lines.length})${M.lineSelect('cLines', CL.lines, CL.lineAt)}</label>${CL.allPgn ? '<div class="btns"><button class="btn small alt" id="cAll">Download PGN with all variations</button></div>' : ''}` : ''}
         <p class="muted small">Or paste a FEN, a PGN, or moves from Lichess or Chess.com.</p>
         <textarea id="cImp" placeholder="FEN or PGN" aria-label="FEN or PGN"></textarea>
         <div class="btns"><button class="btn small" id="cLoad">Load on the board</button><button class="btn small alt" id="cToDeck">Add mistakes to Mistake Deck</button><span class="muted small" id="cImpMsg"></span></div></div>
@@ -696,7 +722,7 @@ function vClass() {
   dz.ondragleave = () => dz.classList.remove('over');
   dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) fromPic(f); };
   const cl = $('cLines'); cl && (cl.onchange = () => showLine(+cl.value));
-  const ca = $('cAll'); ca && (ca.onclick = () => M.savePgn(CL.allPgn, CL.allName + ' - all variations.pgn'));
+  const ca = $('cAll'); ca && (ca.onclick = () => M.savePgn(CL.tree ? P.pgnTree(CL.tree, { Event: CL.allName || 'MoonChess' }) : CL.allPgn, (CL.allName || 'game') + ' - all variations.pgn')); // includes variations added in class
   $('cLoad').onclick = () => {
     const v = $('cImp').value.trim(), msg = $('cImpMsg'); if (!v) return;
     if (CL.lines && v !== CL.lines[CL.lineAt].pgn) { CL.lines = null; CL.allPgn = null; setTree(null); vClass(); $('cImp').value = v; }
