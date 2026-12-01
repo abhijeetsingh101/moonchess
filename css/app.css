@@ -635,12 +635,17 @@ background-image:linear-gradient(90deg,#5b3fd6aa 1px,transparent 1px),linear-gra
 :root{--hh:66px}
 .cmoves{position:relative}
 @media(min-width:861px){
-  .play.cls .cl-main{position:sticky;top:calc(var(--hh) + 12px);max-height:calc(100vh - var(--hh) - 24px);max-height:calc(100dvh - var(--hh) - 24px)}
-  .play.cls .cl-main>.boardbox{flex:none;align-self:center;width:min(100%,calc(100vh - var(--hh) - 290px));width:min(100%,calc(100dvh - var(--hh) - 290px));min-width:340px}
-  .play.cls .cl-main>.mlist{flex:1 1 auto;min-height:0}
-  .play.cls .cl-main>.mlist .cmoves,.play.cls .cl-main>.mlist .cmoves.tree{flex:1 1 auto;min-height:56px;max-height:none}
+  /* the board keeps its full size and stays put on the left; the move list moves to the top of the right column */
+  .play.cls{grid-template-rows:auto 1fr}
+  .play.cls .cl-main{display:contents}
+  .play.cls .cl-main>.boardbox{grid-column:1;grid-row:1/span 2;align-self:start;position:sticky;top:calc(var(--hh) + 12px);
+    width:min(100%,calc(100vh - var(--hh) - 24px));width:min(100%,calc(100dvh - var(--hh) - 24px));justify-self:center}
+  .play.cls .cl-main>.mlist{grid-column:2;grid-row:1}
+  .play.cls>.side{grid-column:2;grid-row:2}
+  .play.cls .cl-main>.mlist .cmoves.tree{max-height:min(440px,45vh)}
 }
 @media(max-width:860px){
+  .play.cls .cl-main{display:contents} /* so the board stays pinned through the whole classroom, not just its own section */
   .play.cls .cl-main>.boardbox{position:sticky;top:var(--hh);z-index:6}
 }
 /* the load and replay cards sit in the side column, beside the pinned board */
