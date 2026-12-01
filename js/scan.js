@@ -284,13 +284,26 @@ async function pdfItems(doc, n) {
   const tc = await (await doc.getPage(n)).getTextContent();
   return tc.items.map(i => ({ s: i.str || '', x: i.transform[4], y: i.transform[5], h: Math.hypot(i.transform[2], i.transform[3]) }));
 }
-// a ChessBase-style opening table on this page: its notes run on over the next pages
-async function pdfTable(doc, n) {
-  const first = await pdfItems(doc, n), t0 = P.table([first]);
-  if (!t0) return null;
-  const pages = [first];
-  for (let k = n + 1; k <= Math.min(doc.numPages, n + 30); k++) { const it = await pdfItems(doc, k); if (P.table([it])) break; pages.push(it); }
-  return P.table(pages);
+// ChessBase-style opening tables anywhere in the PDF: every page is read, each table takes the notes on
+// the pages after it, and all of them are merged into one tree of moves
+async function pdfTables(doc, onPage) {
+  const pages = [];
+  for (let k = 1; k <= doc.numPages; k++) { pages.push(await pdfItems(doc, k)); onPage && onPage(k, doc.numPages); }
+  onPage && onPage(0, doc.numPages); await new Promise(r => setTimeout(r, 30)); // let the message show while the variations are worked out
+  const starts = pages.map((p, k) => (P.table([p]) ? k : -1)).filter(k => k >= 0);
+  if (!starts.length) return null;
+  const parts = starts.map((k, j) => P.table(pages.slice(k, j + 1 < starts.length ? starts[j + 1] : pages.length))).filter(Boolean);
+  if (!parts.length) return null;
+  if (parts.length === 1) return Object.assign(parts[0], { tables: 1, pages: doc.numPages });
+  const lines = [], notes = [];
+  parts.forEach((t, j) => {
+    const tag = `Table ${j + 1}`;
+    t.lines.forEach(l => lines.push(Object.assign({}, l, { label: `${tag} · ${l.label}`, group: `${tag}: lines` })));
+    t.notes.forEach(l => notes.push(Object.assign({}, l, { label: `${tag} · ${l.label}`, group: `${tag}: ${l.group}` })));
+  });
+  const tree = P.treeOf(lines.concat(notes).map(l => l.moves));
+  const first = parts.find((t, j) => starts[j] + 1 >= U.page) || parts[0];
+  return { main: first.main, end: first.end, lines, notes, tree, pgn: P.pgnTree(tree, { Event: 'Opening tables', Annotator: 'Read by MoonChess' }), tables: parts.length, pages: doc.numPages };
 }
 async function pdfText(doc, n) {
   const tc = await (await doc.getPage(n)).getTextContent();
@@ -313,7 +326,7 @@ async function readMoves(useOcr) {
     let text = '';
     U.table = null;
     if (U.doc && !useOcr) {
-      const t = await pdfTable(U.doc, U.page);
+      const t = await pdfTables(U.doc, (k, n) => mStat(k ? `Reading page ${k} of ${n}…` : `Read all ${n} pages. Working out every variation…`));
       if (U !== u) return;
       if (t) { U.table = t; U.lineIdx = 0; U.mtext = 'table'; U.medited = false; U.mkey = null; U.mbusy = false; ocrLog = null; render(); return; }
       text = await pdfText(U.doc, U.page);
@@ -356,7 +369,7 @@ function computeTable() {
   U.mpgn = P.toPgn(L.start, L.moves.map(x => x.san), { Event: L.label });
   U.mok = true;
   const nn = new Set(t.notes.map(x => x.note)).size, subs = t.notes.filter(x => x.sub).length;
-  U.mmsg = `Read an opening table: the main line, ${t.lines.length} line${t.lines.length > 1 ? 's' : ''}, ${nn} note${nn === 1 ? '' : 's'} and ${subs} variation${subs === 1 ? '' : 's'} inside the notes (${all.length} lines in all). Pick one to load; you can switch between them in the classroom, or download everything as one PGN.` + (L.stop ? ` This one stops at "${L.stop}", which isn't a legal move there.` : '');
+  U.mmsg = `Read all ${t.pages} page${t.pages > 1 ? 's' : ''}: ${t.tables > 1 ? t.tables + ' opening tables' : 'an opening table'} with ${t.lines.length} line${t.lines.length > 1 ? 's' : ''}, ${nn} note${nn === 1 ? '' : 's'} and ${subs} more variation${subs === 1 ? '' : 's'} inside the notes, with their comments: ${t.tree.size} moves in all. They load together and the classroom shows every variation; pick where to start.` + (L.stop ? ` This one stops at "${L.stop}", which isn't a legal move there.` : '');
 }
 function computeMoves() {
   if (U.table) return computeTable();
@@ -474,7 +487,7 @@ function render() {
         const r = P.play(pgn);
         if (U.table && !U.medited && r.moves.length) { // a table: hand over every line so the coach can switch
           const lines = tableLines().map(l => ({ label: lineName(l), group: l.group || 'Lines in the table', pgn: P.toPgn(l.start, l.moves.map(x => x.san), { Event: l.label }), jump: l.branch }));
-          const out = [C.fen(U.table.end), { pgn, n: r.moves.length, jump: U.mjump, lines, pick: U.lineIdx, allPgn: U.table.pgn, fname: U.fname }]; close(); cb(...out); return;
+          const out = [C.fen(U.table.end), { pgn, n: r.moves.length, jump: U.mjump, lines, pick: U.lineIdx, allPgn: U.table.pgn, fname: U.fname, tree: U.table.tree }]; close(); cb(...out); return;
         }
         if (r.moves.length) { const last = r.moves.at(-1), at = U.movesOnly || bad ? null : nearestPly(r.moves, r.end || C.make(last.before, last.m), U.b); mv = { pgn, n: r.moves.length, jump: at && at.diff === 0 ? at.ply : null, fromDiagram: !U.movesOnly && !bad && sqDiff(C.parse(r.start).b, U.b) === 0, stop: r.error ? r.error.token : null }; }
       }

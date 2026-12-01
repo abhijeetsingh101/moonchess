@@ -607,3 +607,16 @@ background-image:linear-gradient(90deg,#5b3fd6aa 1px,transparent 1px),linear-gra
 .sc-moves textarea{width:100%;min-height:96px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;resize:vertical}
 .sc-moves select,.cline select{width:100%;padding:8px 10px;border-radius:10px;border:1px solid var(--line2);background:#fff;font:inherit;font-size:14px}
 .cline{display:flex;flex-direction:column;gap:4px;margin:10px 0 0}
+/* the variation tree in the classroom move list */
+.mlist.under .cmoves.tree,.cmoves.tree{display:block;max-height:440px;overflow-y:auto;line-height:1.95;font-size:14.5px;padding-right:4px}
+.vtree{word-wrap:break-word;text-align:left}
+.vm{border:0;background:none;padding:1px 4px;margin:0 1px;border-radius:7px;font:inherit;color:var(--ink2);cursor:pointer}
+.vm:hover{background:var(--brandSoft)}
+.vm.main{font-weight:700;color:var(--ink)}
+.vm.on{background:var(--brand);color:#fff}
+.vm.on .vn{color:#fff}
+.vno{color:var(--soft);font-variant-numeric:tabular-nums;margin-left:2px}
+.vn{color:var(--brand);font-weight:600;margin-left:1px}
+.vc{color:var(--soft);font-style:italic;font-size:13.5px}
+.vv.d1{display:block;margin:4px 0 4px 6px;padding-left:10px;border-left:2px solid var(--line2)}
+.vv.d2,.vv.d3{color:var(--ink2)}

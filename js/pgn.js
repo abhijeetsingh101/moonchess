@@ -78,8 +78,8 @@
     t = t.replace(/^[O0](?=x?[a-h][1-8])/, 'Q');
     // keep the move up to its last square (and a promotion on the last rank); after that come only
     // marks such as "?!", "N" for a novelty, "↑" or "±"
-    const core = /^(.*[a-h][1-8](?:(?<=[18])=?[QRBN])?)(.+)$/.exec(t);
-    if (core && !/^[a-h][1-8]/.test(core[2])) t = core[1] + (/[+#]/.test(core[2]) ? '+' : '');
+    const core = /^(.*[a-h][1-8](?:(?<=[18])=?[QRBN])?)(.*)$/.exec(t);
+    if (core && core[2] && !/^[a-h][1-8]/.test(core[2])) t = core[1] + (/[+#]/.test(core[2]) ? '+' : '');
     return t;
   }
   const plain = s => String(s).replace(/[+#!?=x]/g, '').replace(/^0-0(-0)?$/, m => m.replace(/0/g, 'O'));
@@ -296,7 +296,8 @@
         if (b) txt += ' ' + b.s;
         if (!b) break;
       }
-      const res = extract(txt, C.fen(mainEnd), EX);
+      const res = extract(txt, C.fen(mainEnd), EX), tr = tree(txt, C.fen(mainEnd));
+      if (tr.length === res.moves.length) res.moves = tr; // same moves, with their marks ("Bd7?!", "a5N")
       const all = main.moves.concat(res.moves);
       // where this row leaves the row above it, for telling the lines apart
       const prev = lines.at(-1); let split = main.moves.length;
@@ -312,78 +313,151 @@
     // the notes: a small number then text, on this page below the table and on the next pages
     const noteText = {}; let cur = null;
     const tableBottom = labels.at(-1).y - step * .7;
-    pages.forEach((pg, k) => pg.forEach(i => {
+    pages.forEach((pg, k) => {
+      const top = Math.max(...pg.map(i => i.y)); // the running header ("ChessBase … Printout, … 2")
+      pg.forEach(i => {
       if (k === 0 && i.y > tableBottom) return;
-      const t = (i.s || '').trim(); if (!t) return;
+      if (i.y > top - 3) return;
+      const t = (i.s || '').replace(/[\uE000-\uF8FF\u0000-\u001F]/g, '').trim(); if (!t) return;
       if (small(i) && /^\d{1,3}$/.test(t)) { cur = +t; noteText[cur] = ''; return; }
       if (cur != null) noteText[cur] += ' ' + t;
-    }));
+      });
+    });
     const notes = [];
     Object.keys(notesAt).map(Number).sort((a, b) => a - b).forEach(n => {
       const at = notesAt[n], base = lines[at.line], txt = noteText[n]; if (!txt) return;
       // usually an alternative to the marked move; otherwise it carries on after it
       const mv = base.moves[at.ply], after = base.moves[at.ply + 1] ? base.moves[at.ply + 1].before : C.make(mv.before, mv.m);
-      let tr = tree(txt, C.fen(mv.before)), from = at.ply;
-      if (!tr.length) { tr = tree(txt, C.fen(after)); from = at.ply + 1; }
-      if (!tr.length) return;
-      const mark = at.full + (at.sd === 'w' ? '.' : '...') + at.san, head = base.moves.slice(0, from);
-      paths(tr, head, [], []).forEach((p, k) => notes.push({
+      const nl = noteLines(txt, base.moves, at.ply);
+      if (!nl.lines.length) return;
+      const from = nl.mode === 'instead' ? at.ply : at.ply + 1, mark = at.full + (at.sd === 'w' ? '.' : '...') + at.san;
+      nl.lines.forEach((p, k) => notes.push({
         label: `Note ${n}${p.names.length ? ' › ' + p.names.join(' › ') : `: ${from === at.ply ? 'instead of' : 'after'} ${mark}`}`,
-        group: `Note ${n} (${from === at.ply ? 'instead of' : 'after'} ${mark})`, start: base.start, moves: p.moves, branch: k > 0 ? p.at : from, note: n, sub: k > 0
+        group: `Note ${n} (${from === at.ply ? 'instead of' : 'after'} ${mark})`, start: base.start, moves: p.moves, branch: k > 0 ? Math.max(0, p.at) : from, note: n, sub: k > 0
       }));
     });
     // the whole printout as one PGN: main line, the table's lines, every note and every variation in them
-    const pgn = pgnOf(lines.concat(notes).map(l => l.moves), { Event: 'Opening table', Annotator: 'Read by MoonChess' });
-    return { main, lines, notes, pgn, cols: cols.length, rows: rows.length, end: mainEnd };
+    const all = treeOf(lines.concat(notes).map(l => l.moves));
+    const pgn = pgnTree(all, { Event: 'Opening table', Annotator: 'Read by MoonChess' });
+    return { main, lines, notes, pgn, tree: all, cols: cols.length, rows: rows.length, end: mainEnd };
   }
 
   /* ---------- notes with variations: "15...Qb2? [ 15...Qe5 16.Qa3+ ( 16.Na3 Qd5; 16.Nd2 Qd5! ) 16...c5 ]" ----------
      A bracket is an alternative to the move just before it; ";" starts another alternative to that same move.
      Moves are only taken where the numbering says a move is due (or as Black's reply straight after White's),
      so the commentary around them isn't read as moves. Exact text only: no guessing. */
+  // annotation marks after a move: "?!", "N" (novelty), "±", "+-", "↑" …
+  const NAG_SYM = ['!!', '??', '!?', '?!', '!', '?', '+-', '-+', '±', '∓', '⩲', '⩱', '=', '∞', '↑', '→', '⇆', '△', 'N', '⊕', '⨀', '□'];
+  const isNag = w => /^(?:[!?]{1,2}|\+-|-\+|[±∓⩲⩱=∞↑→⇆△⊕⨀□]|N)+$/.test(w) && !/^[!?]*N[!?]*N/.test(w);
+  function nagsOf(word) { // the marks written straight after the move in one word, e.g. "Qxd4?!N"
+    const m = /^(?:.*[a-h][1-8](?:(?<=[18])=?[QRBN])?|O-O(?:-O)?|0-0(?:-0)?)[+#]?(.*)$/.exec(String(word).replace(/[♔♚♕♛♖♜♗♝♘♞]/g, c => FIG[c]));
+    return m && m[1] && isNag(m[1]) ? m[1] : '';
+  }
   function treeTokens(text) {
-    const s = String(text).replace(/…/g, '...').replace(/[–—−]/g, '-').replace(/ /g, ' ').replace(/\{[^}]*\}/g, ' ').replace(/([()[\];])/g, ' $1 ');
+    const s = String(text).replace(/…/g, '...').replace(/[–—−]/g, '-').replace(/ /g, ' ')
+      .replace(/\{([^}]*)\}/g, (a, c) => ' \u0001' + c.replace(/\s+/g, '\u0002') + ' ').replace(/([()[\];])/g, ' $1 ');
     const out = [];
     for (let w of s.split(/\s+/)) {
       if (!w) continue;
+      if (w[0] === '\u0001') { const c = w.slice(1).replace(/\u0002/g, ' ').trim(); if (c) out.push({ w: c, comment: 1 }); continue; } // a PGN {comment}
       if (w === '(' || w === '[') { out.push({ open: 1 }); continue; }
       if (w === ')' || w === ']') { out.push({ close: 1 }); continue; }
       if (w === ';') { out.push({ semi: 1 }); continue; }
+      if (/^\$\d+$/.test(w)) { out.push({ nag: NAG_NUM[w.slice(1)] || '' }); continue; }
       const a = /^(\d{1,3})(\.\.\.|\.)(.*)$/.exec(w);
       if (a) { out.push({ n: +a[1], black: a[2].length > 1 }); w = a[3]; if (!w) continue; }
       out.push({ w });
     }
     return out;
   }
-  // one sequence of moves with its variations, until ")" / "]" / ";" or the end
-  function seq(tok, i, pos0) {
-    const moves = []; let pos = pos0, due = null, adj = false;
+  const NAG_NUM = { 1: '!', 2: '?', 3: '!!', 4: '??', 5: '!?', 6: '?!', 10: '=', 13: '∞', 14: '⩲', 15: '⩱', 16: '±', 17: '∓', 18: '+-', 19: '-+', 32: '⇆', 36: '↑', 40: '→', 132: '⇆', 140: '△', 146: 'N' };
+  const addTo = (x, k, t) => { x[k] = x[k] ? x[k] + ' ' + t : t; };
+  // one sequence of moves with its variations, until ")" / "]" / ";" or the end. Commentary is kept as
+  // comments on the move before it (or before the first move); marks such as "?!" and "±" are kept too.
+  function seq(tok, i, pos0, top) {
+    const moves = []; let pos = pos0, due = null, dueAt = -1, adj = false, pre = '';
+    const say = t => { const last = moves.at(-1); if (last) addTo(last, 'comment', t); else pre = pre ? pre + ' ' + t : t; };
     while (i < tok.length) {
       const t = tok[i];
-      if (t.close || t.semi) return { moves, i: i + 1, end: t.close ? 'close' : 'semi' };
+      if (t.close || t.semi) return { moves, pre, i: i + 1, end: t.close ? 'close' : 'semi', pos };
       if (t.open) {
         const last = moves.at(-1); i++;
         for (;;) {
           let r = last ? seq(tok, i, last.before) : null;
           if (last && !r.moves.length) { const r2 = seq(tok, i, pos); if (r2.moves.length) { r = r2; r.after = true; } }
-          if (!r) { r = seq(tok, i, pos); r.moves = []; } // a bracket before any move: comment only
-          if (r.moves.length) (r.after ? (last.after = last.after || []) : (last.vars = last.vars || [])).push(r.moves);
+          if (!r) r = seq(tok, i, pos);
+          if (r.moves.length && last) { if (r.pre) r.moves[0].pre = r.pre; (r.after ? (last.after = last.after || []) : (last.vars = last.vars || [])).push(r.moves); }
+          else if (r.pre) say(r.pre); // a bracket of commentary only
           i = r.i; if (r.end !== 'semi') break;
         }
         due = null; adj = false; continue;
       }
-      if (t.n) { due = t; i++; continue; }
+      if (t.n) { due = t; dueAt = i; i++; continue; }
       i++;
+      // at the top of a note, a numbered move that doesn't fit here belongs somewhere earlier
+      // (after a reference game, the note goes back to its own line): hand it back to be placed
+      if (top && due && t.w && !(due.n === pos.full && due.black === (pos.turn === 'b') && exactMove(pos, t.w)) && /[a-hO0]/.test(t.w) && /^[KQRBNa-hO0]/.test(tidy(t.w)))
+        return { moves, pre, i: dueAt, end: 'resync', pos };
+      if (t.nag != null) { const last = moves.at(-1); if (last && t.nag) addTo(last, 'nag', t.nag); continue; }
+      if (t.comment) { say(t.w); continue; }
       const black = pos.turn === 'b';
-      if ((due && due.n === pos.full && due.black === black) || adj) {
-        const e = exactMove(pos, t.w);
-        if (e) { moves.push({ m: e.m, san: C.san(pos, e.m), uci: C.uci(e.m), before: pos }); adj = !black; pos = C.make(pos, e.m); due = null; continue; }
+      // Black's reply after a comment, unnumbered ("87.Kd5 {…} Rh2 88.Nf6+"): only when the next numbered move fits after it
+      let after = false;
+      if (!due && !adj && black && moves.length && moves.at(-1).before.turn === 'w') {
+        const e = exactMove(pos, t.w), nx = tok[i], nw = tok[i + 1];
+        if (e && nx && nx.n === pos.full + 1 && !nx.black && nw && nw.w && exactMove(C.make(pos, e.m), nw.w)) after = true;
       }
+      if ((due && due.n === pos.full && due.black === black) || adj || after) {
+        const e = exactMove(pos, t.w);
+        if (e) { const x = { m: e.m, san: C.san(pos, e.m), uci: C.uci(e.m), before: pos }, g = nagsOf(t.w); if (g) x.nag = g; moves.push(x); adj = !black; pos = C.make(pos, e.m); due = null; continue; }
+      }
+      if (isNag(t.w) && moves.length) { addTo(moves.at(-1), 'nag', t.w); continue; }
+      if (!/^(1-0|0-1|1\/2-1\/2|\*)$/.test(t.w)) say((due ? due.n + (due.black ? '...' : '.') : '') + t.w); // keep the move number in text that couldn't be played
       if (isWord(t)) { adj = false; due = null; }
     }
-    return { moves, i, end: 'eof' };
+    return { moves, pre, i, end: 'eof', pos };
   }
-  function tree(text, fen) { return seq(treeTokens(text), 0, C.parse(fen || C.START)).moves; }
+  function tree(text, fen) { const r = seq(treeTokens(text), 0, C.parse(fen || C.START)); if (r.pre && r.moves[0]) r.moves[0].pre = r.pre; return r.moves; }
+
+  // a whole note as full lines from the start. base: the table line it hangs on; ply: the marked move.
+  // Each part of the note is placed where its first numbered move fits: the latest moves read first,
+  // then the table line; moves that fit nowhere stay as text.
+  function noteLines(text, base, ply) {
+    const tok = treeTokens(text), out = [], known = []; let lastMain = null;
+    const lab = y => y.before.full + (y.before.turn === 'w' ? '.' : '...') + y.san;
+    const endOf = L => L.length ? C.make(L.at(-1).before, L.at(-1).m) : null;
+    base.forEach((x, k) => known.push({ pos: x.before, prefix: base.slice(0, k) }));
+    known.push({ pos: endOf(base), prefix: base });
+    const learn = lines => lines.forEach(L => { L.moves.forEach((x, k) => known.push({ pos: x.before, prefix: L.moves.slice(0, k) })); known.push({ pos: endOf(L.moves), prefix: L.moves }); });
+    // the first part: an alternative to the marked move, or what follows it
+    let prefix = base.slice(0, ply), pos = base[ply].before, i = 0, mode = 'instead', names = [];
+    let r = seq(tok, 0, pos, true);
+    if (!r.moves.length) { const r2 = seq(tok, 0, endOf(base.slice(0, ply + 1)), true); if (r2.moves.length) { r = r2; prefix = base.slice(0, ply + 1); mode = 'after'; } }
+    if (r.pre && r.moves[0]) r.moves[0].pre = r.pre;
+    for (let guard = 0; guard < 500; guard++) {
+      if (r.moves.length) { const ls = paths(r.moves, prefix, names, []); out.push(...ls); learn(ls); lastMain = ls[0]; }
+      if (r.end !== 'resync') { if (r.end === 'eof' || r.i >= tok.length) break; i = r.i; } // a stray bracket: go on where we were
+      else {
+        const a = tok[r.i], w = tok[r.i + 1];
+        // every place it could go; keep the one where the most of what follows can be played
+        let best = null; const seen = new Set();
+        for (let k = known.length - 1; k >= 0; k--) {
+          const q = known[k]; if (!q.pos || q.pos.full !== a.n || (q.pos.turn === 'b') !== a.black) continue;
+          const key = C.fen(q.pos) + '|' + q.prefix.length; if (seen.has(key) || !exactMove(q.pos, w.w)) continue; seen.add(key);
+          const t = seq(tok, r.i, q.pos, true), score = t.moves.length + t.moves.reduce((n, x) => n + (x.vars ? x.vars.length : 0), 0);
+          if (!best || score > best.score) best = { q, t, score };
+        }
+        const last = r.moves.length ? r.moves.at(-1) : out.length ? out.at(-1).moves.at(-1) : null;
+        if (r.pre && !r.moves.length && last) addTo(last, 'comment', r.pre);
+        if (!best) { if (last) addTo(last, 'comment', a.n + (a.black ? '...' : '.') + w.w); i = r.i + 2; }
+        else { prefix = best.q.prefix; pos = best.q.pos; i = r.i; names = [a.n + (a.black ? '...' : '.') + best.t.moves[0].san]; r = best.t; continue; }
+      }
+      // carry on from where the last part ended
+      if (lastMain) { prefix = lastMain.moves; pos = endOf(lastMain.moves); }
+      r = seq(tok, i, pos, true);
+    }
+    return { lines: out, mode };
+  }
 
   // every line through a tree: [{ moves, path: [labels of the variations taken] }]
   function paths(moves, prefix, names, out) {
@@ -396,26 +470,45 @@
     return out;
   }
 
-  // many lines merged into one tree and written as PGN with variations; the first line is the main one
-  function pgnOf(lines, tags) {
-    const root = { kids: [] };
-    lines.forEach(L => { let n = root; L.forEach(x => { let c = n.kids.find(k => k.san === x.san); if (!c) { c = { san: x.san, before: x.before, kids: [] }; n.kids.push(c); } n = c; }); });
+  // many lines merged into one tree; the first line through each point is its main line
+  function treeOf(lines) {
+    const root = { kids: [], start: null }; let id = 0;
+    lines.forEach(L => {
+      let n = root;
+      L.forEach(x => {
+        let c = n.kids.find(k => k.san === x.san);
+        if (!c) { c = { id: ++id, san: x.san, m: x.m, before: x.before, kids: [], parent: n === root ? null : n }; n.kids.push(c); }
+        ['nag', 'comment', 'pre'].forEach(k => { if (x[k] && !c[k]) c[k] = x[k]; });
+        n = c;
+      });
+      if (!root.start && L[0]) root.start = C.fen(L[0].before);
+    });
+    root.size = id;
+    return root;
+  }
+  // a tree written out as PGN, with variations, marks and comments
+  const NAG_OUT = { '!': '!', '?': '?', '!!': '!!', '??': '??', '!?': '!?', '?!': '?!', '=': '$10', '∞': '$13', '⩲': '$14', '⩱': '$15', '±': '$16', '∓': '$17', '+-': '$18', '-+': '$19', '↑': '$36', '→': '$40', '⇆': '$132', '△': '$140', 'N': '$146' };
+  function nagPgn(g) { if (!g) return ''; const out = []; let rest = g.replace(/\s+/g, ''); while (rest) { const k = Object.keys(NAG_OUT).sort((a, b) => b.length - a.length).find(x => rest.startsWith(x)); if (!k) { rest = rest.slice(1); continue; } out.push(NAG_OUT[k]); rest = rest.slice(k.length); } return out.map(x => /^\$/.test(x) ? ' ' + x : x).join(''); }
+  function pgnTree(root, tags) {
     const num = (p, force) => p.turn === 'w' ? p.full + '. ' : force ? p.full + '... ' : '';
+    const cm = t => t ? ' {' + t.replace(/[{}]/g, '') + '}' : '';
+    const mv = (n, force) => (n.pre ? '{' + n.pre.replace(/[{}]/g, '') + '} ' : '') + num(n.before, force || !!n.pre) + n.san + nagPgn(n.nag) + cm(n.comment) + ' ';
     const go = (n, force) => {
       let s = '';
       while (n.kids.length) {
         const [main, ...alts] = n.kids;
-        s += num(main.before, force) + main.san + ' ';
-        alts.forEach(a => { s += '(' + (num(a.before, true) + a.san + ' ' + go(a, false)).trim() + ') '; });
-        force = alts.length > 0; n = main;
+        s += mv(main, force);
+        alts.forEach(a => { s += '(' + (mv(a, true) + go(a, !!a.comment)).trim() + ') '; });
+        force = alts.length > 0 || !!main.comment; n = main;
       }
       return s;
     };
-    const first = root.kids[0], start = first ? C.fen(first.before) : C.START;
+    const start = root.start || C.START;
     const t = Object.assign({ Event: 'MoonChess import', Result: '*' }, tags || {});
     if (start !== C.START) { t.SetUp = '1'; t.FEN = start; }
     return Object.entries(t).map(([k, v]) => `[${k} "${String(v).replace(/"/g, "'")}"]`).join('\n') + '\n\n' + go(root, true).replace(/\s+/g, ' ').trim() + ' ' + t.Result + '\n';
   }
+  const pgnOf = (lines, tags) => pgnTree(treeOf(lines), tags);
 
-  root.PGN = { fromSan, tokens, play, toPgn, extract, items, quality, table, tree, paths, pgnOf };
+  root.PGN = { fromSan, tokens, play, toPgn, extract, items, quality, table, tree, paths, pgnOf, treeOf, pgnTree, isNag, noteLines };
 })(typeof window !== 'undefined' ? window : globalThis);
