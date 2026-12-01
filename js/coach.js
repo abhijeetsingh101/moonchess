@@ -659,7 +659,6 @@ function vClass() {
         : `<div class="toggle"><span><b>Lesson Replay</b> <small class="muted">records moves, arrows and captions${'MediaRecorder' in window ? ', plus your voice if you allow the microphone' : ''}</small></span></div>
           <div class="row"><span>Record voice</span>${sw('cMic', true, 'Record voice')}<button class="btn small" id="cRec">● Start recording</button></div>`}
       </div>
-    </div></div>
     <div class="cgrid">
       <div class="card glass"><h3>Load a position or game</h3>
         <label class="drop small-drop" id="cDrop"><input type="file" accept="image/*,application/pdf,.pdf" id="cDropF" hidden><span class="ic"><svg><use href="#i-deck"/></svg></span>
@@ -669,7 +668,7 @@ function vClass() {
         <textarea id="cImp" placeholder="FEN or PGN" aria-label="FEN or PGN"></textarea>
         <div class="btns"><button class="btn small" id="cLoad">Load on the board</button><button class="btn small alt" id="cToDeck">Add mistakes to Mistake Deck</button><span class="muted small" id="cImpMsg"></span></div></div>
       <div class="card glass"><h3>Lesson replays</h3>${replayList()}</div>
-    </div>`;
+    </div></div></div>`;
   cB = new M.Board($('cBoard'), cMove); cM = new Marks($('cMarks')); cM.arrows = CL.ma; cM.highs = CL.mh;
   cB.onArrow = (a, b, c) => {
     if (a === b) { const k = cM.highs.indexOf(a); k >= 0 ? cM.highs.splice(k, 1) : cM.highs.push(a); }
@@ -753,6 +752,9 @@ function vClass() {
   cSync(); cEngine();
 }
 M.view('class', vClass, { app: true });
+// the pinned board sits just under the top bar, whatever its height
+const setHH = () => { const h = document.querySelector('header'); if (h) document.documentElement.style.setProperty('--hh', h.offsetHeight + 'px'); };
+addEventListener('resize', setHH); addEventListener('load', setHH); setHH();
 M.leave.class = () => { if (cM) cM.laser = []; };
 
 function setHomework() {
