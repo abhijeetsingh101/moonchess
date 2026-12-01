@@ -23,7 +23,8 @@ The whole site is static HTML, CSS and JavaScript: no build step and no server c
 - Think First (students mark candidate moves before moving) and Class Poll with a heatmap
 - Engine hidden from students until the coach reveals it
 - Lesson recording with captions, chapters and voice
-- Live video classes with a 6-letter class code (WebRTC through PeerJS), where the coach can mute one
+- Live video classes for up to 12 students with a 6-letter class code (WebRTC through PeerJS); video
+  quality steps down automatically as the class grows, so voice and the board stay smooth. The coach can mute one
   student or the whole class (students who join later, or rejoin, stay muted until the coach unmutes them)
 - Load positions from FEN, PGN, or a picture / PDF of a diagram, together with the moves printed on the page
   (the game that led to the diagram, or the moves that follow it)
