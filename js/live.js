@@ -5,6 +5,7 @@
 {
 const M = window.MC, C = M.C, esc = M.esc;
 const $ = id => document.getElementById(id);
+const MAX_STUDENTS = 12; // per live class
 const PFX = 'moonchess-class-', ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const newCode = () => Array.from({ length: 6 }, () => ABC[Math.floor(Math.random() * ABC.length)]).join('');
 const cfg = () => Object.assign({ debug: 1 }, window.MC_PEER || {});
@@ -53,6 +54,20 @@ function watch(o, call, onChange) {
   }, 2500);
 }
 const QTXT = { good: 'Good connection', poor: 'Poor connection', lost: 'Reconnecting', wait: 'Connecting' };
+/* video quality for the size of the class. The coach sends a separate video to every student and
+   receives one from each, so bigger classes use smaller, lighter video; voice and the board aren't touched. */
+function videoCap(n) { return n <= 4 ? { kbps: 700, scale: 1, fps: 24 } : n <= 8 ? { kbps: 350, scale: 1.5, fps: 20 } : { kbps: 200, scale: 2, fps: 15 }; }
+async function capVideo(call, q) {
+  const pc = call && call.peerConnection; if (!pc || !q) return;
+  for (const t of pc.getTransceivers()) {
+    if (!t.sender || !(t.receiver && t.receiver.track && t.receiver.track.kind === 'video')) continue;
+    try {
+      const p = t.sender.getParameters(); if (!p.encodings || !p.encodings.length) continue; // not negotiated yet: done again once it is
+      Object.assign(p.encodings[0], { maxBitrate: q.kbps * 1000, scaleResolutionDownBy: q.scale, maxFramerate: q.fps });
+      await t.sender.setParameters(p);
+    } catch (e) { }
+  }
+}
 /* stop or restart sending my camera to one person (board-only mode) */
 function sendVideo(call, on, stream) {
   const pc = call && call.peerConnection; if (!pc) return;
@@ -135,20 +150,26 @@ function endClass(silent) {
   Object.assign(H, { peer: null, stream: null, status: 'off', code: '', bo: false });
   if (!silent) { M.toast('Class ended', 'Everyone has been disconnected.'); mountCoach(); }
 }
-function drop(id) { const s = H.studs.get(id); if (!s) return; clearInterval(s.qt); try { s.call && s.call.close(); } catch (e) { } H.studs.delete(id); M.toast(s.name + ' left the class', ''); mountCoach(); }
+function drop(id) { const s = H.studs.get(id); if (!s) return; clearInterval(s.qt); try { s.call && s.call.close(); } catch (e) { } H.studs.delete(id); tune(); M.toast(s.name + ' left the class', ''); mountCoach(); }
+// set everyone's video quality for the size of the class: mine to each student, and theirs to me
+function tune() {
+  const q = videoCap(H.studs.size); H.cap = q;
+  H.studs.forEach(s => { capVideo(s.call, q); try { s.conn.open && s.conn.send(Object.assign({ t: 'cap' }, q)); } catch (e) { } });
+}
 function fromStudent(conn, d) {
   if (!d || typeof d !== 'object') return;
   if (d.t === 'hello') {
-    if (H.studs.size >= 6) { conn.send({ t: 'full' }); setTimeout(() => conn.close(), 300); return; }
+    if (H.studs.size >= MAX_STUDENTS) { conn.send({ t: 'full', max: MAX_STUDENTS }); setTimeout(() => conn.close(), 300); M.toast('Class full', `${clean(d.name) || 'A student'} couldn't join: the limit is ${MAX_STUDENTS} students.`); return; }
     const s = { id: conn.peer, name: clean(d.name) || 'Student', conn, call: null, remote: null, q: 'wait', bo: false };
     H.studs.set(conn.peer, s);
     const call = H.peer.call(conn.peer, H.stream || silentStream(), { metadata: { name: coachName() } });
     s.call = call;
-    call.on('stream', rs => { s.remote = rs; rs.getAudioTracks().forEach(t => t.enabled = !s.muted); videos(); });
+    call.on('stream', rs => { s.remote = rs; rs.getAudioTracks().forEach(t => t.enabled = !s.muted); videos(); capVideo(call, videoCap(H.studs.size)); });
     call.on('close', () => { s.remote = null; videos(); });
     watch(s, call, () => { setQ('vt-' + s.id, s.q); });
     if (H.bo) { try { conn.send({ t: 'bo', on: true }); } catch (e) { } }
     if (H.muteAll || H.mutedNames.has(s.name)) setMute(s, true);
+    tune();
     send(s); M.toast(s.name + ' joined the class', s.muted ? 'They can see your board. They\'re muted, as you set.' : 'They can see your board now.'); mountCoach();
     return;
   }
@@ -186,7 +207,7 @@ function mountCoach(box) {
   if (mk && !mk._live) { mk._live = true; const prev = mk.onChange; mk.onChange = () => { prev && prev(); broadcast(); }; mk.onLaser = laserOut; }
   if (H.status === 'off' || H.status === 'starting') {
     box.innerHTML = `<div class="card glass live"><div class="row" style="justify-content:space-between"><b>Live class with video</b>${H.status === 'starting' ? '<span class="muted thinking">Starting</span>' : ''}</div>
-      <p class="muted small" style="margin:0">Students join from any browser with a 6-letter code. They see your board, arrows and laser, and their moves follow the permissions you set below.</p>
+      <p class="muted small" style="margin:0">Up to ${MAX_STUDENTS} students join from any browser with a 6-letter code. They see your board, arrows and laser, and their moves follow the permissions you set below.</p>
       ${H.err ? `<p class="note bad">${esc(H.err)}</p>` : ''}
       <div class="btns"><button class="btn small" id="lvStart" ${H.status === 'starting' ? 'disabled' : ''}>● Start live class</button></div></div>`;
     $('lvStart').onclick = startClass; return;
@@ -194,13 +215,13 @@ function mountCoach(box) {
   const link = location.href.split('#')[0] + '#join-' + H.code;
   const studs = [...H.studs.values()];
   box.innerHTML = `<div class="card glass live on">
-    <div class="row" style="justify-content:space-between"><span class="row" style="gap:8px"><span class="dot"></span><b>Live</b><span class="muted small">${studs.length} student${studs.length === 1 ? '' : 's'} connected</span></span>
+    <div class="row" style="justify-content:space-between"><span class="row" style="gap:8px"><span class="dot"></span><b>Live</b><span class="muted small">${studs.length} of ${MAX_STUDENTS} students${studs.length > 8 ? ' · lighter video for a big class' : ''}</span></span>
       <button class="btn small alt" id="lvEnd">End class</button></div>
     <div class="code"><span class="muted small">Class code</span><b>${H.code}</b><button class="btn small" id="lvCopy">Copy invite link</button>
       <a class="btn small alt" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent('Join my MoonChess class: ' + link + ' (code ' + H.code + ')')}">WhatsApp</a></div>
     ${H.err ? `<p class="note bad">${esc(H.err)}</p>` : ''}
     ${H.stream ? '' : '<p class="note">No camera or microphone available, so students see the board only. Check your browser\'s permission for this site.</p>'}
-    <div class="vgrid">${tile('vt-me', coachName(), true)}${studs.map(s => tile('vt-' + s.id, s.name + (s.hand && Date.now() - s.hand < 60000 ? ' ✋' : ''), false, { id: s.id, on: s.muted })).join('')}${studs.length ? '' : '<div class="vt wait"><span class="muted small">Waiting for students. Share the code or the link.</span></div>'}</div>
+    <div class="vgrid${studs.length > 5 ? ' many' : ''}">${tile('vt-me', coachName(), true)}${studs.map(s => tile('vt-' + s.id, s.name + (s.hand && Date.now() - s.hand < 60000 ? ' ✋' : ''), false, { id: s.id, on: s.muted })).join('')}${studs.length ? '' : '<div class="vt wait"><span class="muted small">Waiting for students. Share the code or the link.</span></div>'}</div>
     ${avBtns(H)}
     ${studs.length ? `<div class="row mute-row"><span class="muted small">${(n => n ? `${n} of ${studs.length} muted` : 'Everyone can speak')(studs.filter(s => s.muted).length)}${H.muteAll ? ' · new students join muted' : ''}</span>
       <button class="btn small alt${H.muteAll ? ' on' : ''}" id="lvMuteAll">${H.muteAll ? '🎙 Unmute all' : '🔇 Mute all students'}</button></div>` : ''}</div>`;
@@ -244,13 +265,14 @@ async function join(code, name) {
   });
   p.on('call', call => {
     J.call = call; call.answer(J.stream || undefined);
-    call.on('stream', rs => { J.remote = rs; jVideos(); });
+    call.on('stream', rs => { J.remote = rs; jVideos(); capVideo(call, J.cap); });
     watch(J, call, () => { setQ('vt-coach', J.q); jStatus(); });
   });
 }
 function fromCoach(d) {
   if (!d || typeof d !== 'object') return;
-  if (d.t === 'full') return leave(false, 'This class is full (6 students). Ask your coach.');
+  if (d.t === 'full') return leave(false, `This class is full (${+d.max || MAX_STUDENTS} students). Ask your coach.`);
+  if (d.t === 'cap') { J.cap = { kbps: +d.kbps || 700, scale: +d.scale || 1, fps: +d.fps || 24 }; capVideo(J.call, J.cap); return; }
   if (d.t === 'end') return leave(false, 'Your coach ended the class. Well played today!');
   if (d.t === 'state') {
     const first = J.status !== 'in'; clearTimeout(J.to);
