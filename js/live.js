@@ -60,7 +60,9 @@ function sendVideo(call, on, stream) {
   const v = stream && stream.getVideoTracks()[0];
   if (tr && tr.sender) tr.sender.replaceTrack(on && v ? v : null).catch(() => { });
 }
-function tile(id, name, self) { return `<div class="vt${self ? ' self' : ''}" id="${id}"><video autoplay playsinline ${self ? 'muted' : ''}></video><span class="av">${esc(initials(name))}</span><span class="nm">${esc(name)}${self ? ' (you)' : ''}</span><span class="q"></span></div>`; }
+function tile(id, name, self, mute) {
+  return `<div class="vt${self ? ' self' : ''}${mute && mute.on ? ' muted' : ''}" id="${id}"><video autoplay playsinline ${self || (mute && mute.on) ? 'muted' : ''}></video><span class="av">${esc(initials(name))}</span><span class="nm">${mute && mute.on ? '🔇 ' : ''}${esc(name)}${self ? ' (you)' : ''}</span><span class="q"></span>${mute ? `<button class="mb${mute.on ? ' on' : ''}" data-mute="${esc(mute.id)}" aria-pressed="${mute.on}" title="${mute.on ? 'Let ' + esc(name) + ' speak again' : 'Mute ' + esc(name)}">${mute.on ? '🔇 Unmute' : '🎙 Mute'}</button>` : ''}</div>`;
+}
 function attach(id, stream, hide) {
   const el = $(id); if (!el) return;
   const v = el.querySelector('video'), hasV = !!(stream && stream.getVideoTracks().some(t => t.readyState === 'live' && t.enabled)) && !hide;
@@ -70,14 +72,17 @@ function attach(id, stream, hide) {
 }
 function setQ(id, q) { const el = $(id); if (!el) return; const b = el.querySelector('.q'); b.className = 'q ' + (q || ''); b.textContent = q && q !== 'good' ? QTXT[q] : ''; b.title = QTXT[q] || ''; }
 function avBtns(L) {
-  return `<div class="avb"><button class="btn small alt${L.mic ? '' : ' off'}" data-av="mic" aria-pressed="${!L.mic}">${L.mic ? '🎙 Mute' : '🎙 Unmute'}</button>
+  return `<div class="avb">${L.forced ? '<button class="btn small alt off" data-av="mic" disabled title="Your coach has muted you. Raise your hand if you want to speak.">🔇 Muted by your coach</button>'
+    : `<button class="btn small alt${L.mic ? '' : ' off'}" data-av="mic" aria-pressed="${!L.mic}">${L.mic ? '🎙 Mute' : '🎙 Unmute'}</button>`}
     <button class="btn small alt${L.cam ? '' : ' off'}" data-av="cam" aria-pressed="${!L.cam}" ${L.stream && L.stream.getVideoTracks().length ? '' : 'disabled'}>${L.cam ? '📷 Camera off' : '📷 Camera on'}</button>
     <button class="btn small alt${L.bo ? ' on' : ''}" data-av="bo" aria-pressed="${L.bo}" title="Stops video both ways to save data; voice and board keep working">${L.bo ? 'Board-only: on' : 'Board-only mode'}</button></div>`;
 }
+// the microphone is on only if this person wants it on and the coach hasn't muted them
+function micApply(L) { L.stream && L.stream.getAudioTracks().forEach(t => t.enabled = !!L.mic && !L.forced); }
 function wireAv(root, L, after) {
   root.querySelectorAll('[data-av]').forEach(b => b.onclick = () => {
     const k = b.dataset.av;
-    if (k === 'mic') { L.mic = !L.mic; L.stream && L.stream.getAudioTracks().forEach(t => t.enabled = L.mic); }
+    if (k === 'mic') { if (L.forced) return; L.mic = !L.mic; micApply(L); }
     if (k === 'cam') { L.cam = !L.cam; L.stream && L.stream.getVideoTracks().forEach(t => t.enabled = L.cam); }
     if (k === 'bo') L.bo = !L.bo;
     after(k);
@@ -85,7 +90,17 @@ function wireAv(root, L, after) {
 }
 
 /* ---------------- coach side ---------------- */
-const H = { peer: null, code: '', stream: null, studs: new Map(), status: 'off', err: '', mic: true, cam: true, bo: false, box: null, t: 0 };
+// muting a student: the coach's browser stops playing their audio (students only ever reach the coach,
+// so nobody hears them), and their own microphone is switched off with a note that the coach did it
+function setMute(s, on) {
+  s.muted = !!on;
+  if (on) H.mutedNames.add(s.name); else H.mutedNames.delete(s.name);
+  s.remote && s.remote.getAudioTracks().forEach(t => t.enabled = !s.muted);
+  const v = document.querySelector('#vt-' + CSS.escape(s.id) + ' video'); if (v) v.muted = s.muted;
+  try { s.conn.send({ t: 'mute', on: s.muted }); } catch (e) { }
+}
+function muteAll(on) { H.muteAll = !!on; H.studs.forEach(s => setMute(s, on)); if (!on) H.mutedNames.clear(); }
+const H = { peer: null, code: '', stream: null, studs: new Map(), status: 'off', err: '', mic: true, cam: true, bo: false, box: null, t: 0, muteAll: false, mutedNames: new Set() };
 function coachName() { return (M.S.pulse.coach || '').trim() || 'Coach'; }
 async function startClass() {
   H.status = 'starting'; H.err = ''; mountCoach();
@@ -112,6 +127,7 @@ async function startClass() {
   open(0);
 }
 function endClass(silent) {
+  H.muteAll = false; H.mutedNames.clear();
   H.studs.forEach(s => { try { s.conn.send({ t: 'end' }); } catch (e) { } clearInterval(s.qt); try { s.call && s.call.close(); } catch (e) { } });
   H.studs.clear();
   try { H.peer && H.peer.destroy(); } catch (e) { }
@@ -128,11 +144,12 @@ function fromStudent(conn, d) {
     H.studs.set(conn.peer, s);
     const call = H.peer.call(conn.peer, H.stream || silentStream(), { metadata: { name: coachName() } });
     s.call = call;
-    call.on('stream', rs => { s.remote = rs; videos(); });
+    call.on('stream', rs => { s.remote = rs; rs.getAudioTracks().forEach(t => t.enabled = !s.muted); videos(); });
     call.on('close', () => { s.remote = null; videos(); });
     watch(s, call, () => { setQ('vt-' + s.id, s.q); });
     if (H.bo) { try { conn.send({ t: 'bo', on: true }); } catch (e) { } }
-    send(s); M.toast(s.name + ' joined the class', 'They can see your board now.'); mountCoach();
+    if (H.muteAll || H.mutedNames.has(s.name)) setMute(s, true);
+    send(s); M.toast(s.name + ' joined the class', s.muted ? 'They can see your board. They\'re muted, as you set.' : 'They can see your board now.'); mountCoach();
     return;
   }
   const s = H.studs.get(conn.peer); if (!s) return;
@@ -161,7 +178,7 @@ let lz = 0;
 function laserOut(p, brk) { if (H.status !== 'live' || !H.studs.size) return; const now = Date.now(); if (!brk && now - lz < 35) return; lz = now; H.studs.forEach(s => { try { s.conn.send({ t: 'laser', x: +p.x.toFixed(2), y: +p.y.toFixed(2), b: brk }); } catch (e) { } }); }
 function videos() {
   attach('vt-me', H.stream, H.bo || !H.cam);
-  H.studs.forEach(s => { attach('vt-' + s.id, s.remote, H.bo || s.bo); setQ('vt-' + s.id, s.q); });
+  H.studs.forEach(s => { attach('vt-' + s.id, s.remote, H.bo || s.bo); setQ('vt-' + s.id, s.q); const v = document.querySelector('#vt-' + CSS.escape(s.id) + ' video'); if (v) v.muted = !!s.muted; });
 }
 function mountCoach(box) {
   if (box) H.box = box; box = H.box; if (!box || !box.isConnected) return;
@@ -183,8 +200,12 @@ function mountCoach(box) {
       <a class="btn small alt" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent('Join my MoonChess class: ' + link + ' (code ' + H.code + ')')}">WhatsApp</a></div>
     ${H.err ? `<p class="note bad">${esc(H.err)}</p>` : ''}
     ${H.stream ? '' : '<p class="note">No camera or microphone available, so students see the board only. Check your browser\'s permission for this site.</p>'}
-    <div class="vgrid">${tile('vt-me', coachName(), true)}${studs.map(s => tile('vt-' + s.id, s.name + (s.hand && Date.now() - s.hand < 60000 ? ' ✋' : ''))).join('')}${studs.length ? '' : '<div class="vt wait"><span class="muted small">Waiting for students. Share the code or the link.</span></div>'}</div>
-    ${avBtns(H)}</div>`;
+    <div class="vgrid">${tile('vt-me', coachName(), true)}${studs.map(s => tile('vt-' + s.id, s.name + (s.hand && Date.now() - s.hand < 60000 ? ' ✋' : ''), false, { id: s.id, on: s.muted })).join('')}${studs.length ? '' : '<div class="vt wait"><span class="muted small">Waiting for students. Share the code or the link.</span></div>'}</div>
+    ${avBtns(H)}
+    ${studs.length ? `<div class="row mute-row"><span class="muted small">${(n => n ? `${n} of ${studs.length} muted` : 'Everyone can speak')(studs.filter(s => s.muted).length)}${H.muteAll ? ' · new students join muted' : ''}</span>
+      <button class="btn small alt${H.muteAll ? ' on' : ''}" id="lvMuteAll">${H.muteAll ? '🎙 Unmute all' : '🔇 Mute all students'}</button></div>` : ''}</div>`;
+  box.querySelectorAll('[data-mute]').forEach(b => b.onclick = () => { const s = H.studs.get(b.dataset.mute); if (!s) return; setMute(s, !s.muted); if (!s.muted) H.muteAll = false; M.toast(s.muted ? s.name + ' is muted' : s.name + ' can speak again', s.muted ? 'They can still raise a hand.' : ''); mountCoach(); });
+  const ma = $('lvMuteAll'); ma && (ma.onclick = () => { muteAll(!H.muteAll); M.toast(H.muteAll ? 'All students muted' : 'Everyone can speak again', H.muteAll ? 'Students who join now are muted too. Unmute anyone from their video.' : ''); mountCoach(); });
   $('lvEnd').onclick = async () => { if (await M.ask('End the live class?', 'Everyone will be disconnected. Your board stays as it is.', 'End class', 'Keep teaching')) endClass(); };
   $('lvCopy').onclick = async () => { try { await navigator.clipboard.writeText(link); $('lvCopy').textContent = 'Copied!'; } catch (e) { $('lvCopy').textContent = link; } };
   wireAv(box, H, k => {
@@ -199,6 +220,7 @@ addEventListener('beforeunload', () => { if (H.peer) endClass(true); if (J.peer)
 /* ---------------- student side ---------------- */
 const J = { peer: null, conn: null, call: null, stream: null, remote: null, status: 'off', err: '', st: null, mic: true, cam: true, bo: false, coachBo: false, q: 'wait', stage: 'mark', voted: null, sent: false, B: null, MK: null, code: '' };
 function leave(silent, why) {
+  J.forced = false;
   clearInterval(J.qt); clearTimeout(J.to);
   try { J.call && J.call.close(); } catch (e) { } try { J.peer && J.peer.destroy(); } catch (e) { }
   J.stream && J.stream.getTracks().forEach(t => t.stop());
@@ -241,6 +263,12 @@ function fromCoach(d) {
   if (d.t === 'voted') { J.voted = J.st && J.st.poll && J.st.poll.id; J.sent = false; jBoard(); return; }
   if (d.t === 'nope') { J.sent = false; jSay(d.x); jBoard(); return; }
   if (d.t === 'bo') { J.coachBo = !!d.on; sendVideo(J.call, !J.bo && !J.coachBo, J.stream); jVideos(); return; }
+  if (d.t === 'mute') {
+    const was = !!J.forced; J.forced = !!d.on; micApply(J);
+    if (was !== J.forced) { M.toast(J.forced ? 'Your coach muted you' : 'Your coach unmuted you', J.forced ? 'Raise your hand ✋ if you want to speak.' : (J.mic ? 'You can talk now.' : 'Press Unmute when you want to talk.')); }
+    if (J.status === 'in') { vJoinControls(); const me = $('vt-me'); if (me) me.classList.toggle('muted', J.forced); }
+    return;
+  }
   if (d.t === 'laser' && J.MK) { const pt = { x: +d.x, y: +d.y, t: performance.now(), brk: !!d.b }; if (isFinite(pt.x) && isFinite(pt.y)) { if (J.st && J.st.flip !== jFlip()) { pt.x = 8 - pt.x; pt.y = 8 - pt.y; } J.MK.laser.push(pt); J.MK.loop(); } }
 }
 const jFlip = () => J.myFlip != null ? J.myFlip : !!(J.st && J.st.flip);
@@ -282,7 +310,7 @@ function jBoard() {
   const lk = $('jLock'); lk && (lk.onclick = () => { J.stage = 'move'; jBoard(); });
   jStatus();
 }
-function jVideos() { attach('vt-coach', J.remote, J.bo || J.coachBo); attach('vt-me', J.stream, J.bo || J.coachBo || !J.cam); setQ('vt-coach', J.q); }
+function jVideos() { attach('vt-coach', J.remote, J.bo || J.coachBo); attach('vt-me', J.stream, J.bo || J.coachBo || !J.cam); setQ('vt-coach', J.q); const me = $('vt-me'); if (me) me.classList.toggle('muted', !!J.forced); }
 function vJoin() {
   const V = $('v-join');
   if (J.status !== 'in') {
